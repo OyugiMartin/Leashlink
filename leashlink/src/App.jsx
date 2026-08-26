@@ -1,32 +1,27 @@
 import React, { useState, useEffect, useRef, useMemo } from "react";
 
 /* ============================================================
-   LeashLink — Kennel Operations SaaS (Front-end Prototype)
+   LeashLink — Multi-Species Small Stock & Kennel SaaS (Prototype)
    ============================================================
    Persistence: window.storage (personal, per-account namespaced)
    Auth, trial/paywall, uploads and "cloud storage" are simulated
    client-side. See BillingView for a plain-language note on what
-   a production build would still need (real backend, real
-   payment gateway, real object storage).
+   a production build would still need.
+
+   Guest/demo browsing: visitors can explore with realistic sample
+   data before creating an account. Guest edits live only in memory
+   (guestDataRef) and are carried over automatically if they sign up.
    ============================================================ */
 
 /* ---------------- utilities ---------------- */
 
 const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
-
 const todayISO = () => new Date().toISOString().slice(0, 10);
 
 const addDays = (isoDate, days) => {
   if (!isoDate) return "";
   const d = new Date(isoDate + "T00:00:00");
   d.setDate(d.getDate() + days);
-  return d.toISOString().slice(0, 10);
-};
-
-const addMonths = (isoDate, months) => {
-  if (!isoDate) return "";
-  const d = new Date(isoDate + "T00:00:00");
-  d.setMonth(d.getMonth() + months);
   return d.toISOString().slice(0, 10);
 };
 
@@ -74,14 +69,33 @@ const fileToDataURL = (file, maxW = 900) =>
     reader.readAsDataURL(file);
   });
 
+/* ---------------- species configuration ---------------- */
+/* Drives terminology, gestation length, and cycle interval across the app.
+   Researched against common livestock-management conventions:
+   dogs (heat→mating→litter), cattle (service→calving), goats (kidding),
+   sheep (lambing), pigs (farrowing), rabbits (kindling), poultry (hatching). */
+
+const SPECIES = {
+  dog: { key: "dog", label: "Dog", plural: "Dogs", unit: "individual", damLabel: "Dam (female)", sireLabel: "Sire (male)", cycleLabel: "Heat start date", cycleOffsetDays: 9, cycleIntervalDays: 180, gestationDays: 63, birthLabel: "Litter", birthVerb: "Whelping", offspringLabel: "Puppy", bredLabel: "Mated" },
+  cattle: { key: "cattle", label: "Cattle", plural: "Cattle", unit: "individual", damLabel: "Dam (cow)", sireLabel: "Sire (bull)", cycleLabel: "Service / AI date", cycleOffsetDays: 0, cycleIntervalDays: 21, gestationDays: 283, birthLabel: "Calving", birthVerb: "Calving", offspringLabel: "Calf", bredLabel: "Served" },
+  goat: { key: "goat", label: "Goat", plural: "Goats", unit: "individual", damLabel: "Dam (doe)", sireLabel: "Sire (buck)", cycleLabel: "Service date", cycleOffsetDays: 0, cycleIntervalDays: 21, gestationDays: 150, birthLabel: "Kidding", birthVerb: "Kidding", offspringLabel: "Kid", bredLabel: "Served" },
+  sheep: { key: "sheep", label: "Sheep", plural: "Sheep", unit: "individual", damLabel: "Dam (ewe)", sireLabel: "Sire (ram)", cycleLabel: "Service date", cycleOffsetDays: 0, cycleIntervalDays: 17, gestationDays: 152, birthLabel: "Lambing", birthVerb: "Lambing", offspringLabel: "Lamb", bredLabel: "Served" },
+  pig: { key: "pig", label: "Pig", plural: "Pigs", unit: "individual", damLabel: "Dam (sow)", sireLabel: "Sire (boar)", cycleLabel: "Service date", cycleOffsetDays: 0, cycleIntervalDays: 21, gestationDays: 114, birthLabel: "Farrowing", birthVerb: "Farrowing", offspringLabel: "Piglet", bredLabel: "Served" },
+  rabbit: { key: "rabbit", label: "Rabbit", plural: "Rabbits", unit: "individual", damLabel: "Dam (doe)", sireLabel: "Sire (buck)", cycleLabel: "Mating date", cycleOffsetDays: 0, cycleIntervalDays: 0, gestationDays: 31, birthLabel: "Kindling", birthVerb: "Kindling", offspringLabel: "Kit", bredLabel: "Mated" },
+  poultry: { key: "poultry", label: "Poultry", plural: "Poultry", unit: "batch", damLabel: "Hen(s)", sireLabel: "Rooster", cycleLabel: "Set-for-incubation date", cycleOffsetDays: 0, cycleIntervalDays: 0, gestationDays: 21, birthLabel: "Hatching", birthVerb: "Hatching", offspringLabel: "Chick", bredLabel: "Set to incubate" },
+  other: { key: "other", label: "Other", plural: "Other animals", unit: "individual", damLabel: "Female parent", sireLabel: "Male parent", cycleLabel: "Breeding date", cycleOffsetDays: 0, cycleIntervalDays: 0, gestationDays: 60, birthLabel: "Birth", birthVerb: "Birth", offspringLabel: "Offspring", bredLabel: "Bred" },
+};
+const SPECIES_LIST = Object.values(SPECIES);
+const speciesOf = (key) => SPECIES[key] || SPECIES.other;
+
+const POULTRY_INCUBATION = { Chicken: 21, Duck: 28, Turkey: 28, Quail: 18, Other: 21 };
+
 /* ---------------- storage helpers ---------------- */
 
 const ACCOUNTS_KEY = "leashlink:accounts";
 const dataKey = (accountId) => `leashlink:data:${accountId}`;
-
 const hasStorage = () => typeof window !== "undefined" && !!window.storage;
 
-/* Never let a hung storage call block the UI forever. */
 function withTimeout(promise, ms = 4000) {
   return Promise.race([
     promise,
@@ -94,60 +108,87 @@ async function loadAccounts() {
   try {
     const res = await withTimeout(window.storage.get(ACCOUNTS_KEY, false));
     return res ? JSON.parse(res.value) : [];
-  } catch {
-    return [];
-  }
+  } catch { return []; }
 }
 async function saveAccounts(accounts) {
   if (!hasStorage()) return false;
-  try {
-    await withTimeout(window.storage.set(ACCOUNTS_KEY, JSON.stringify(accounts), false));
-    return true;
-  } catch (e) {
-    console.error("LeashLink: could not save accounts", e);
-    return false;
-  }
+  try { await withTimeout(window.storage.set(ACCOUNTS_KEY, JSON.stringify(accounts), false)); return true; }
+  catch (e) { console.error("LeashLink: could not save accounts", e); return false; }
 }
 async function loadAccountData(accountId) {
   if (!hasStorage()) return null;
   try {
     const res = await withTimeout(window.storage.get(dataKey(accountId), false));
     return res ? JSON.parse(res.value) : null;
-  } catch {
-    return null;
-  }
+  } catch { return null; }
 }
 async function saveAccountData(accountId, data) {
   if (!hasStorage()) return false;
-  try {
-    await withTimeout(window.storage.set(dataKey(accountId), JSON.stringify(data), false));
-    return true;
-  } catch (e) {
-    console.error("LeashLink: could not save account data", e);
-    return false;
-  }
+  try { await withTimeout(window.storage.set(dataKey(accountId), JSON.stringify(data), false)); return true; }
+  catch (e) { console.error("LeashLink: could not save account data", e); return false; }
 }
 
 const emptyData = () => ({
-  dogs: [],
-  heats: [],
-  matings: [],
-  litters: [],
+  animals: [],
+  breedingLogs: [],   // was "heats" — generalized cycle/service log
+  breedingEvents: [], // was "matings"
+  birthRecords: [],   // was "litters"
+  healthRecords: [],
+  productionLogs: [],
   finances: [],
 });
 
-/* simple non-cryptographic mock hash — NOT for production auth */
 const mockHash = (s) => {
   let h = 0;
-  for (let i = 0; i < s.length; i++) {
-    h = (h << 5) - h + s.charCodeAt(i);
-    h |= 0;
-  }
+  for (let i = 0; i < s.length; i++) { h = (h << 5) - h + s.charCodeAt(i); h |= 0; }
   return String(h);
 };
 
+/* ---------------- demo/guest seed data ---------------- */
+
+function buildDemoData() {
+  const d = emptyData();
+  const cow = { id: "demo-cow", name: "Malaika", species: "cattle", breed: "Friesian", trackingType: "Individual", dob: addDays(todayISO(), -900), regNo: "COW-014", sex: "Female", status: "Active", photo: null, certificates: [] };
+  const bull = { id: "demo-bull", name: "Simba", species: "cattle", breed: "Friesian", trackingType: "Individual", dob: addDays(todayISO(), -1200), regNo: "COW-002", sex: "Male", status: "Active", photo: null, certificates: [] };
+  const doe = { id: "demo-doe", name: "Chemutai", species: "goat", breed: "Toggenburg", trackingType: "Individual", dob: addDays(todayISO(), -500), regNo: "GT-07", sex: "Female", status: "Active", photo: null, certificates: [] };
+  const buck = { id: "demo-buck", name: "Kip", species: "goat", breed: "Toggenburg", trackingType: "Individual", dob: addDays(todayISO(), -700), regNo: "GT-01", sex: "Male", status: "Active", photo: null, certificates: [] };
+  const layers = { id: "demo-layers", name: "Layer flock A", species: "poultry", breed: "Kenbro (layers)", trackingType: "Batch", count: 42, sex: "Mixed", status: "Active", photo: null, certificates: [] };
+  const doeRabbit = { id: "demo-rabbit", name: "Snowy", species: "rabbit", breed: "New Zealand White", trackingType: "Individual", dob: addDays(todayISO(), -300), regNo: "RB-3", sex: "Female", status: "Active", photo: null, certificates: [] };
+
+  d.animals = [cow, bull, doe, buck, layers, doeRabbit];
+
+  const heatStart = addDays(todayISO(), -12);
+  d.breedingLogs = [
+    { id: "demo-bl1", animalId: "demo-doe", cycleStart: heatStart, status: "Mated", breedingDate: heatStart, expectedBirth: addDays(heatStart, SPECIES.goat.gestationDays), nextCycle: addDays(heatStart, SPECIES.goat.cycleIntervalDays), eventId: "demo-be1" },
+  ];
+  d.breedingEvents = [
+    { id: "demo-be1", damId: "demo-doe", damName: "Chemutai", sireId: "demo-buck", sireName: "Kip", species: "goat", breedingDate: heatStart, expectedBirth: addDays(heatStart, SPECIES.goat.gestationDays), source: "breeding-tracker" },
+  ];
+  d.birthRecords = [];
+
+  d.healthRecords = [
+    { id: "demo-h1", animalId: "demo-cow", type: "Vaccination", label: "Foot-and-mouth booster", date: addDays(todayISO(), -40), nextDue: addDays(todayISO(), 5), notes: "" },
+    { id: "demo-h2", animalId: "demo-layers", type: "Deworming", label: "Flock deworming", date: addDays(todayISO(), -20), nextDue: addDays(todayISO(), 40), notes: "" },
+  ];
+
+  d.productionLogs = [
+    { id: "demo-p1", animalId: "demo-cow", type: "Milk", quantity: 9, unit: "Litres", date: addDays(todayISO(), -1), notes: "" },
+    { id: "demo-p2", animalId: "demo-cow", type: "Milk", quantity: 8.5, unit: "Litres", date: addDays(todayISO(), -2), notes: "" },
+    { id: "demo-p3", animalId: "demo-layers", type: "Eggs", quantity: 34, unit: "Count", date: addDays(todayISO(), -1), notes: "" },
+    { id: "demo-p4", animalId: "demo-layers", type: "Eggs", quantity: 31, unit: "Count", date: addDays(todayISO(), -2), notes: "" },
+  ];
+
+  d.finances = [
+    { id: "demo-f1", date: addDays(todayISO(), -3), type: "Income", category: "Milk Sale", amount: 1200, description: "Milk sold to local buyer", receipt: null, commLog: [] },
+    { id: "demo-f2", date: addDays(todayISO(), -5), type: "Expense", category: "Feed", amount: 3400, description: "Dairy meal, 2 bags", receipt: null, commLog: [] },
+    { id: "demo-f3", date: addDays(todayISO(), -8), type: "Expense", category: "Vet", amount: 1500, description: "FMD booster visit", receipt: null, commLog: [] },
+  ];
+
+  return d;
+}
+
 /* ============================================================
-   ICONS (inline SVG, stroke-based, consistent 1.75px weight)
+   ICONS
    ============================================================ */
 const Icon = ({ name, size = 18, style }) => {
   const p = { width: size, height: size, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 1.75, strokeLinecap: "round", strokeLinejoin: "round", style };
@@ -171,6 +212,12 @@ const Icon = ({ name, size = 18, style }) => {
     case "arrowUp": return <svg {...p}><path d="M12 19V5M6 11l6-6 6 6"/></svg>;
     case "arrowDown": return <svg {...p}><path d="M12 5v14M6 13l6 6 6-6"/></svg>;
     case "clock": return <svg {...p}><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg>;
+    case "cow": return <svg {...p}><ellipse cx="12" cy="14" rx="8" ry="5.5"/><path d="M6 10 4 6M18 10l2-4"/><circle cx="9" cy="13" r="0.8" fill="currentColor" stroke="none"/><circle cx="15" cy="13" r="0.8" fill="currentColor" stroke="none"/><path d="M9 17h6"/></svg>;
+    case "health": return <svg {...p}><path d="M12 21s-7-4.4-9.5-9C.7 8.4 3 4.5 6.8 4.5c2 0 3.4 1.1 4.2 2.3.8-1.2 2.2-2.3 4.2-2.3C19 4.5 21.3 8.4 19.5 12 17 16.6 12 21 12 21z" opacity="0" /><path d="M4 12h4l1.5-3L12 15l1.5-6L15 12h5"/><rect x="3" y="4" width="18" height="16" rx="3" opacity="0.001"/></svg>;
+    case "droplet": return <svg {...p}><path d="M12 3s6 6.5 6 10.5a6 6 0 01-12 0C6 9.5 12 3 12 3z"/></svg>;
+    case "egg": return <svg {...p}><path d="M12 21c4 0 6.5-3.3 6.5-7.5C18.5 8.5 15 3 12 3S5.5 8.5 5.5 13.5C5.5 17.7 8 21 12 21z"/></svg>;
+    case "syringe": return <svg {...p}><path d="M19 5l-3-3-2 2 1 1-8 8-2-1-2 2 2 2-2 2 1 1 2-2 2 2 2-2-1-2 8-8 1 1z"/></svg>;
+    case "explore": return <svg {...p}><circle cx="12" cy="12" r="9"/><path d="M15.5 8.5l-2 5-5 2 2-5 5-2z"/></svg>;
     default: return null;
   }
 };
@@ -179,9 +226,7 @@ const Icon = ({ name, size = 18, style }) => {
    Small building blocks
    ============================================================ */
 
-const Badge = ({ tone = "slate", children }) => (
-  <span className={`badge badge-${tone}`}>{children}</span>
-);
+const Badge = ({ tone = "slate", children }) => <span className={`badge badge-${tone}`}>{children}</span>;
 
 const StatCard = ({ icon, label, value, sub, tone }) => (
   <div className="stat-card">
@@ -229,10 +274,7 @@ const FileDrop = ({ label, accept, existing, onFile, multiple, onRemoveExisting 
   const handle = async (files) => {
     setBusy(true);
     for (const f of Array.from(files)) {
-      try {
-        const res = await fileToDataURL(f);
-        onFile(res);
-      } catch (e) { /* ignore unreadable file */ }
+      try { const res = await fileToDataURL(f); onFile(res); } catch (e) { /* ignore */ }
     }
     setBusy(false);
   };
@@ -249,11 +291,9 @@ const FileDrop = ({ label, accept, existing, onFile, multiple, onRemoveExisting 
         <div className="file-chip-row">
           {existing.map((f) => (
             <span className="file-chip" key={f.id}>
-              <Icon name={f.type?.startsWith("image") ? "doc" : "doc"} size={13} />
+              <Icon name="doc" size={13} />
               {f.name?.length > 22 ? f.name.slice(0, 19) + "…" : f.name}
-              {onRemoveExisting && (
-                <button className="chip-x" onClick={() => onRemoveExisting(f.id)} aria-label="Remove file"><Icon name="close" size={11} /></button>
-              )}
+              {onRemoveExisting && <button className="chip-x" onClick={() => onRemoveExisting(f.id)} aria-label="Remove file"><Icon name="close" size={11} /></button>}
             </span>
           ))}
         </div>
@@ -262,13 +302,22 @@ const FileDrop = ({ label, accept, existing, onFile, multiple, onRemoveExisting 
   );
 };
 
+const LeashMark = ({ size = 24 }) => (
+  <svg width={size} height={size} viewBox="0 0 40 40" fill="none">
+    <circle cx="20" cy="20" r="19" stroke="currentColor" strokeWidth="1.6" opacity="0.35" />
+    <path d="M9 26c0-7 4.5-13 11-13s9 5 9-1" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" fill="none" />
+    <circle cx="29" cy="12" r="2.6" fill="currentColor" />
+  </svg>
+);
+
 /* ============================================================
-   AUTH SCREEN
+   AUTH SCREEN (+ species onboarding, + guest browsing)
    ============================================================ */
 
-function AuthScreen({ onAuth, accounts, busy, forceEnter }) {
+function AuthScreen({ onAuth, accounts, busy, forceEnter, onExploreGuest, guestConvertHint }) {
   const [mode, setMode] = useState("login");
   const [form, setForm] = useState({ kennelName: "", email: "", password: "" });
+  const [speciesKept, setSpeciesKept] = useState([]);
   const [error, setError] = useState("");
   const [showStuckHelp, setShowStuckHelp] = useState(false);
 
@@ -278,6 +327,8 @@ function AuthScreen({ onAuth, accounts, busy, forceEnter }) {
     return () => clearTimeout(t);
   }, [busy]);
 
+  const toggleSpecies = (key) => setSpeciesKept((s) => (s.includes(key) ? s.filter((k) => k !== key) : [...s, key]));
+
   const submit = (e) => {
     e.preventDefault();
     if (busy) return;
@@ -286,7 +337,7 @@ function AuthScreen({ onAuth, accounts, busy, forceEnter }) {
     const passwordNorm = form.password.trim();
     if (mode === "register") {
       if (!form.kennelName.trim() || !emailNorm || passwordNorm.length < 4) {
-        setError("Fill in your kennel name, email, and a password of at least 4 characters.");
+        setError("Fill in your farm/kennel name, email, and a password of at least 4 characters.");
         return;
       }
       if (accounts.some((a) => a.email.trim().toLowerCase() === emailNorm)) {
@@ -299,6 +350,7 @@ function AuthScreen({ onAuth, accounts, busy, forceEnter }) {
         kennelName: form.kennelName.trim(),
         email: form.email.trim(),
         passwordHash: mockHash(passwordNorm),
+        speciesKept: speciesKept.length ? speciesKept : ["dog"],
         createdAt: now.toISOString(),
         trialEnd: new Date(now.getTime() + 7 * 86400000).toISOString(),
         subscribed: false,
@@ -318,13 +370,10 @@ function AuthScreen({ onAuth, accounts, busy, forceEnter }) {
   return (
     <div className="auth-shell">
       <div className="auth-visual">
-        <div className="auth-brand">
-          <LeashMark size={30} />
-          <span>LeashLink</span>
-        </div>
+        <div className="auth-brand"><LeashMark size={30} /><span>LeashLink</span></div>
         <div className="auth-visual-copy">
-          <h1>Run your kennel like it's already organized.</h1>
-          <p>Track dogs, heat cycles, litters, and money in one calm, blue-lit place — built for breeders who'd rather be with the dogs than the spreadsheet.</p>
+          <h1>Run your kennel or small stock farm like it's already organized.</h1>
+          <p>Dogs, dairy cattle, goats, sheep, pigs, rabbits, or poultry — track breeding, births, health, production, and money in one calm, blue-lit place built for Kenyan breeders and small-stock farmers.</p>
         </div>
         <svg className="leash-line" viewBox="0 0 420 120" width="100%" height="120">
           <path d="M10 90 C 100 10, 180 130, 260 60 S 400 20, 410 40" stroke="rgba(255,255,255,0.55)" strokeWidth="2" strokeDasharray="1 10" strokeLinecap="round" fill="none" />
@@ -337,20 +386,31 @@ function AuthScreen({ onAuth, accounts, busy, forceEnter }) {
             <button type="button" className={mode === "login" ? "active" : ""} onClick={() => { setMode("login"); setError(""); }}>Log in</button>
             <button type="button" className={mode === "register" ? "active" : ""} onClick={() => { setMode("register"); setError(""); }}>Start free trial</button>
           </div>
-          <h2>{mode === "login" ? "Welcome back" : "Set up your kennel"}</h2>
-          <p className="auth-sub">{mode === "login" ? "Log in to your LeashLink account." : "7 days free, no card required. Then it's 300 KSH/month."}</p>
+          <h2>{mode === "login" ? "Welcome back" : (guestConvertHint ? "Save your farm's data" : "Set up your farm")}</h2>
+          <p className="auth-sub">
+            {mode === "login" ? "Log in to your LeashLink account." :
+              guestConvertHint ? "Create your account and everything you just explored will be saved to it." :
+              "7 days free, no card required. Then it's 300 KSH/month."}
+          </p>
 
           {mode === "register" && (
-            <Field label="Kennel name">
-              <input value={form.kennelName} onChange={(e) => setForm({ ...form, kennelName: e.target.value })} placeholder="e.g. Rift Valley Retrievers" />
-            </Field>
+            <>
+              <Field label="Kennel / farm name"><input value={form.kennelName} onChange={(e) => setForm({ ...form, kennelName: e.target.value })} placeholder="e.g. Rift Valley Smallholdings" /></Field>
+              <div className="field">
+                <span className="field-label">What do you keep? (optional — helps tailor the app)</span>
+                <div className="species-tiles">
+                  {SPECIES_LIST.filter((s) => s.key !== "other").map((s) => (
+                    <button type="button" key={s.key} className={`species-tile ${speciesKept.includes(s.key) ? "species-tile-active" : ""}`} onClick={() => toggleSpecies(s.key)}>
+                      <Icon name={s.key === "cattle" ? "cow" : s.key === "poultry" ? "egg" : "paw"} size={16} />
+                      {s.plural}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </>
           )}
-          <Field label="Email">
-            <input type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} placeholder="you@kennel.com" />
-          </Field>
-          <Field label="Password">
-            <input type="password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} placeholder="••••••••" />
-          </Field>
+          <Field label="Email"><input type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} placeholder="you@farm.com" /></Field>
+          <Field label="Password"><input type="password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} placeholder="••••••••" /></Field>
 
           {error && <div className="form-error">{error}</div>}
 
@@ -359,10 +419,19 @@ function AuthScreen({ onAuth, accounts, busy, forceEnter }) {
           </button>
           {showStuckHelp && (
             <div className="form-error form-error-neutral">
-              Taking longer than expected.{" "}
-              <button type="button" className="linklike" onClick={forceEnter}>Continue anyway</button>
+              Taking longer than expected. <button type="button" className="linklike" onClick={forceEnter}>Continue anyway</button>
             </div>
           )}
+
+          {!guestConvertHint && (
+            <>
+              <div className="auth-divider"><span>or</span></div>
+              <button type="button" className="btn btn-ghost btn-block" onClick={onExploreGuest}>
+                <Icon name="explore" size={15} /> Explore the app first — no sign-up
+              </button>
+            </>
+          )}
+
           <p className="auth-foot">
             {mode === "login" ? "New to LeashLink? " : "Already have an account? "}
             <button type="button" className="linklike" onClick={() => setMode(mode === "login" ? "register" : "login")}>
@@ -375,35 +444,27 @@ function AuthScreen({ onAuth, accounts, busy, forceEnter }) {
   );
 }
 
-const LeashMark = ({ size = 24 }) => (
-  <svg width={size} height={size} viewBox="0 0 40 40" fill="none">
-    <circle cx="20" cy="20" r="19" stroke="currentColor" strokeWidth="1.6" opacity="0.35" />
-    <path d="M9 26c0-7 4.5-13 11-13s9 5 9-1" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" fill="none" />
-    <circle cx="29" cy="12" r="2.6" fill="currentColor" />
-  </svg>
-);
-
 /* ============================================================
    SIDEBAR / SHELL
    ============================================================ */
 
 const NAV = [
   { key: "dashboard", label: "Dashboard", icon: "dashboard" },
-  { key: "dogs", label: "My Dogs", icon: "paw" },
-  { key: "heat", label: "Heat Tracker", icon: "heat" },
-  { key: "litters", label: "Litters", icon: "litter" },
+  { key: "animals", label: "My Animals", icon: "paw" },
+  { key: "breeding", label: "Breeding Tracker", icon: "heat" },
+  { key: "births", label: "Births & Offspring", icon: "litter" },
+  { key: "health", label: "Health Records", icon: "syringe" },
+  { key: "production", label: "Production Log", icon: "droplet" },
   { key: "finances", label: "Finances", icon: "finance" },
   { key: "billing", label: "Billing", icon: "billing" },
 ];
 
-function Sidebar({ view, setView, kennelName, onLogout, mobileOpen, setMobileOpen, trialBadge }) {
+function Sidebar({ view, setView, kennelName, onLogout, mobileOpen, setMobileOpen, trialBadge, guestMode, onSignUp }) {
+  const items = guestMode ? NAV.filter((n) => n.key !== "billing") : NAV;
   return (
     <>
       <aside className={`sidebar ${mobileOpen ? "sidebar-open" : ""}`}>
-        <div className="sidebar-brand">
-          <LeashMark size={26} />
-          <span>LeashLink</span>
-        </div>
+        <div className="sidebar-brand"><LeashMark size={26} /><span>LeashLink</span></div>
         <div className="sidebar-kennel">
           <div className="kennel-avatar">{kennelName.slice(0, 1).toUpperCase()}</div>
           <div>
@@ -412,17 +473,18 @@ function Sidebar({ view, setView, kennelName, onLogout, mobileOpen, setMobileOpe
           </div>
         </div>
         <nav className="sidebar-nav">
-          {NAV.map((n) => (
+          {items.map((n) => (
             <button key={n.key} className={`nav-item ${view === n.key ? "nav-active" : ""}`}
               onClick={() => { setView(n.key); setMobileOpen(false); }}>
-              <Icon name={n.icon} size={18} />
-              <span>{n.label}</span>
+              <Icon name={n.icon} size={18} /><span>{n.label}</span>
             </button>
           ))}
         </nav>
-        <button className="nav-item nav-logout" onClick={onLogout}>
-          <Icon name="logout" size={18} /> <span>Log out</span>
-        </button>
+        {guestMode ? (
+          <button className="nav-item nav-signup" onClick={onSignUp}><Icon name="check" size={18} /> <span>Sign up free</span></button>
+        ) : (
+          <button className="nav-item nav-logout" onClick={onLogout}><Icon name="logout" size={18} /> <span>Log out</span></button>
+        )}
       </aside>
       {mobileOpen && <div className="sidebar-scrim" onClick={() => setMobileOpen(false)} />}
     </>
@@ -434,17 +496,34 @@ function Sidebar({ view, setView, kennelName, onLogout, mobileOpen, setMobileOpe
    ============================================================ */
 
 function Dashboard({ data, setView }) {
-  const activeDogs = data.dogs.filter((d) => d.status === "Active").length;
+  const activeAnimals = data.animals.filter((a) => a.status === "Active");
+  const totalHead = activeAnimals.reduce((sum, a) => sum + (a.trackingType === "Batch" ? Number(a.count || 0) : 1), 0);
 
-  const activeHeats = data.heats.filter((h) => {
-    const dt = daysUntil(h.heatStart);
+  const speciesBreakdown = useMemo(() => {
+    const map = {};
+    activeAnimals.forEach((a) => {
+      const label = speciesOf(a.species).plural;
+      const n = a.trackingType === "Batch" ? Number(a.count || 0) : 1;
+      map[label] = (map[label] || 0) + n;
+    });
+    return Object.entries(map).sort((a, b) => b[1] - a[1]);
+  }, [activeAnimals]);
+
+  const activeBreeding = data.breedingLogs.filter((h) => {
+    if (!h.status) return true; // pending
+    const dt = daysUntil(h.cycleStart);
     return dt !== null && dt <= 0 && dt > -21;
   }).length;
 
-  const upcomingLitters = data.matings.filter((m) => {
-    const litterExists = data.litters.some((l) => l.matingId === m.id);
-    const dt = daysUntil(m.expectedWhelpingDate);
-    return !litterExists && dt !== null && dt >= -3;
+  const upcomingBirths = data.breedingEvents.filter((m) => {
+    const exists = data.birthRecords.some((l) => l.eventId === m.id);
+    const dt = daysUntil(m.expectedBirth);
+    return !exists && dt !== null && dt >= -3;
+  }).length;
+
+  const healthDue = data.healthRecords.filter((h) => {
+    const dt = daysUntil(h.nextDue);
+    return dt !== null && dt <= 14;
   }).length;
 
   const now = new Date();
@@ -454,56 +533,80 @@ function Dashboard({ data, setView }) {
   const expense = monthRecords.filter((f) => f.type === "Expense").reduce((s, f) => s + Number(f.amount || 0), 0);
   const net = income - expense;
 
+  const weekAgo = addDays(todayISO(), -7);
+  const productionWeek = useMemo(() => {
+    const map = {};
+    data.productionLogs.filter((p) => p.date >= weekAgo).forEach((p) => {
+      map[p.type] = map[p.type] || { qty: 0, unit: p.unit };
+      map[p.type].qty += Number(p.quantity || 0);
+    });
+    return Object.entries(map);
+  }, [data.productionLogs]);
+
   const upcomingEvents = useMemo(() => {
     const events = [];
-    data.heats.forEach((h) => {
-      const dog = data.dogs.find((d) => d.id === h.dogId);
-      if (h.expectedHeatDate) {
-        const dt = daysUntil(h.expectedHeatDate);
-        if (dt !== null && dt >= 0 && dt <= 45) events.push({ type: "Expected heat", label: dog?.name || "Unknown dog", date: h.expectedHeatDate, dt });
+    data.breedingLogs.forEach((h) => {
+      const animal = data.animals.find((a) => a.id === h.animalId);
+      const sp = speciesOf(animal?.species);
+      if (h.nextCycle) {
+        const dt = daysUntil(h.nextCycle);
+        if (dt !== null && dt >= 0 && dt <= 45) events.push({ label: `Next cycle expected — ${animal?.name || "Unknown"}`, date: h.nextCycle, dt, tone: "sky" });
       }
     });
-    data.matings.forEach((m) => {
-      const litterExists = data.litters.some((l) => l.matingId === m.id);
-      if (!litterExists && m.expectedWhelpingDate) {
-        const dt = daysUntil(m.expectedWhelpingDate);
-        if (dt !== null && dt <= 45) events.push({ type: "Expected whelping", label: `${m.damName} × ${m.sireName}`, date: m.expectedWhelpingDate, dt });
+    data.breedingEvents.forEach((m) => {
+      const exists = data.birthRecords.some((l) => l.eventId === m.id);
+      if (!exists && m.expectedBirth) {
+        const dt = daysUntil(m.expectedBirth);
+        const sp = speciesOf(m.species);
+        if (dt !== null && dt <= 45) events.push({ label: `Expected ${sp.birthVerb.toLowerCase()} — ${m.damName} × ${m.sireName}`, date: m.expectedBirth, dt, tone: "deep" });
       }
     });
-    return events.sort((a, b) => a.dt - b.dt).slice(0, 6);
+    data.healthRecords.forEach((h) => {
+      if (h.nextDue) {
+        const dt = daysUntil(h.nextDue);
+        if (dt !== null && dt <= 30) {
+          const animal = data.animals.find((a) => a.id === h.animalId);
+          events.push({ label: `${h.label || h.type} due — ${animal?.name || "Unknown"}`, date: h.nextDue, dt, tone: "amber" });
+        }
+      }
+    });
+    return events.sort((a, b) => a.dt - b.dt).slice(0, 7);
   }, [data]);
 
   return (
     <div className="view-pad">
       <div className="view-head">
-        <div>
-          <h1>Dashboard</h1>
-          <p className="view-sub">A quick read on the kennel this month.</p>
-        </div>
+        <div><h1>Dashboard</h1><p className="view-sub">A quick read on the farm this month.</p></div>
       </div>
 
       <div className="stat-grid">
-        <StatCard icon="paw" tone="deep" label="Active dogs" value={activeDogs} />
-        <StatCard icon="heat" tone="sky" label="Active heat cycles" value={activeHeats} />
-        <StatCard icon="litter" tone="ice" label="Upcoming litters" value={upcomingLitters} />
+        <StatCard icon="paw" tone="deep" label="Active animals" value={totalHead}
+          sub={speciesBreakdown.slice(0, 3).map(([l, n]) => `${n} ${l}`).join(" · ")} />
+        <StatCard icon="heat" tone="sky" label="Active breeding cycles" value={activeBreeding} />
+        <StatCard icon="litter" tone="ice" label="Upcoming births" value={upcomingBirths} />
         <StatCard icon="finance" tone={net >= 0 ? "green" : "red"} label="Net profit/loss (this month)" value={fmtMoney(net)}
           sub={`${fmtMoney(income)} in · ${fmtMoney(expense)} out`} />
       </div>
 
+      {productionWeek.length > 0 && (
+        <div className="production-strip">
+          <Icon name="droplet" size={15} />
+          <span>This week: {productionWeek.map(([type, v]) => `${v.qty.toLocaleString()} ${v.unit.toLowerCase()} of ${type.toLowerCase()}`).join(" · ")}</span>
+        </div>
+      )}
+
       <div className="dash-grid">
         <div className="panel">
-          <div className="panel-head">
-            <h3><Icon name="clock" size={16} /> What's coming up</h3>
-          </div>
+          <div className="panel-head"><h3><Icon name="clock" size={16} /> What's coming up</h3></div>
           {upcomingEvents.length === 0 ? (
             <div className="panel-empty">Nothing on the horizon in the next 45 days.</div>
           ) : (
             <ul className="event-list">
               {upcomingEvents.map((e, i) => (
                 <li key={i}>
-                  <div className={`event-dot ${e.type === "Expected heat" ? "dot-sky" : "dot-deep"}`} />
+                  <div className={`event-dot dot-${e.tone}`} />
                   <div className="event-body">
-                    <div className="event-title">{e.type} — {e.label}</div>
+                    <div className="event-title">{e.label}</div>
                     <div className="event-date">{fmtDate(e.date)} · {e.dt === 0 ? "today" : e.dt < 0 ? `${Math.abs(e.dt)}d overdue` : `in ${e.dt}d`}</div>
                   </div>
                 </li>
@@ -513,10 +616,17 @@ function Dashboard({ data, setView }) {
         </div>
 
         <div className="panel">
+          {healthDue > 0 && (
+            <div className="dash-health-alert" onClick={() => setView("health")}>
+              <Icon name="syringe" size={15} /> {healthDue} health item{healthDue === 1 ? "" : "s"} due or overdue — review
+            </div>
+          )}
           <div className="panel-head"><h3>Quick actions</h3></div>
           <div className="quick-actions">
-            <button className="quick-btn" onClick={() => setView("dogs")}><Icon name="plus" size={15} /> Add a dog</button>
-            <button className="quick-btn" onClick={() => setView("heat")}><Icon name="plus" size={15} /> Log a heat cycle</button>
+            <button className="quick-btn" onClick={() => setView("animals")}><Icon name="plus" size={15} /> Add an animal</button>
+            <button className="quick-btn" onClick={() => setView("breeding")}><Icon name="plus" size={15} /> Log a breeding cycle</button>
+            <button className="quick-btn" onClick={() => setView("health")}><Icon name="plus" size={15} /> Log a health record</button>
+            <button className="quick-btn" onClick={() => setView("production")}><Icon name="plus" size={15} /> Log production</button>
             <button className="quick-btn" onClick={() => setView("finances")}><Icon name="plus" size={15} /> Record a transaction</button>
           </div>
         </div>
@@ -526,118 +636,152 @@ function Dashboard({ data, setView }) {
 }
 
 /* ============================================================
-   MY DOGS
+   MY ANIMALS
    ============================================================ */
 
-function DogsView({ data, mutate }) {
-  const [modalDog, setModalDog] = useState(null);
+function AnimalsView({ data, mutate }) {
+  const [modalAnimal, setModalAnimal] = useState(null);
   const [showModal, setShowModal] = useState(false);
-  const [filter, setFilter] = useState("All");
+  const [speciesFilter, setSpeciesFilter] = useState("All");
+  const [statusFilter, setStatusFilter] = useState("All");
 
-  const dogs = data.dogs.filter((d) => filter === "All" || d.status === filter);
+  const presentSpecies = useMemo(() => {
+    const keys = [...new Set(data.animals.map((a) => a.species))];
+    return keys.map((k) => speciesOf(k));
+  }, [data.animals]);
 
-  const openNew = () => { setModalDog(null); setShowModal(true); };
-  const openEdit = (dog) => { setModalDog(dog); setShowModal(true); };
+  const animals = data.animals.filter((a) =>
+    (speciesFilter === "All" || a.species === speciesFilter) && (statusFilter === "All" || a.status === statusFilter));
 
-  const saveDog = (dog) => {
-    if (dog.id) {
-      mutate((d) => ({ ...d, dogs: d.dogs.map((x) => (x.id === dog.id ? dog : x)) }));
-    } else {
-      mutate((d) => ({ ...d, dogs: [...d.dogs, { ...dog, id: uid() }] }));
-    }
+  const openNew = () => { setModalAnimal(null); setShowModal(true); };
+  const openEdit = (a) => { setModalAnimal(a); setShowModal(true); };
+
+  const saveAnimal = (animal) => {
+    if (animal.id) mutate((d) => ({ ...d, animals: d.animals.map((x) => (x.id === animal.id ? animal : x)) }));
+    else mutate((d) => ({ ...d, animals: [...d.animals, { ...animal, id: uid() }] }));
     setShowModal(false);
   };
-  const removeDog = (id) => {
-    mutate((d) => ({ ...d, dogs: d.dogs.filter((x) => x.id !== id) }));
+  const removeAnimal = (id) => {
+    mutate((d) => ({ ...d, animals: d.animals.filter((x) => x.id !== id) }));
     setShowModal(false);
   };
 
   return (
     <div className="view-pad">
       <div className="view-head">
-        <div>
-          <h1>My Dogs</h1>
-          <p className="view-sub">{data.dogs.length} dog{data.dogs.length === 1 ? "" : "s"} on file.</p>
-        </div>
-        <button className="btn btn-primary" onClick={openNew}><Icon name="plus" size={16} /> Add dog</button>
+        <div><h1>My Animals</h1><p className="view-sub">{data.animals.length} record{data.animals.length === 1 ? "" : "s"} on file.</p></div>
+        <button className="btn btn-primary" onClick={openNew}><Icon name="plus" size={16} /> Add animal</button>
       </div>
 
-      <div className="chip-filter">
-        {["All", "Active", "Retired", "Sold"].map((s) => (
-          <button key={s} className={`chip-filter-btn ${filter === s ? "chip-active" : ""}`} onClick={() => setFilter(s)}>{s}</button>
-        ))}
-      </div>
-
-      {dogs.length === 0 ? (
-        <EmptyState icon="paw" title="No dogs here yet" body="Add your first dog to start tracking pedigree, health documents, and heat cycles." actionLabel="Add dog" onAction={openNew} />
-      ) : (
-        <div className="dog-grid">
-          {dogs.map((dog) => (
-            <div className="dog-card" key={dog.id} onClick={() => openEdit(dog)}>
-              <div className="dog-photo">
-                {dog.photo ? <img src={dog.photo} alt={dog.name} /> : <Icon name="paw" size={28} style={{ opacity: 0.35 }} />}
-                <span className={`status-pill status-${dog.status?.toLowerCase()}`}>{dog.status}</span>
-              </div>
-              <div className="dog-info">
-                <div className="dog-name">{dog.name}</div>
-                <div className="dog-breed">{dog.breed || "Breed not set"}</div>
-                <div className="dog-meta">
-                  <span>{dog.sex}</span><span className="dot">·</span><span>{dog.dob ? fmtDate(dog.dob) : "DOB not set"}</span>
-                </div>
-                {dog.regNo && <div className="dog-reg">Reg/Microchip: {dog.regNo}</div>}
-              </div>
-            </div>
+      {presentSpecies.length > 1 && (
+        <div className="chip-filter">
+          <button className={`chip-filter-btn ${speciesFilter === "All" ? "chip-active" : ""}`} onClick={() => setSpeciesFilter("All")}>All species</button>
+          {presentSpecies.map((s) => (
+            <button key={s.key} className={`chip-filter-btn ${speciesFilter === s.key ? "chip-active" : ""}`} onClick={() => setSpeciesFilter(s.key)}>{s.plural}</button>
           ))}
         </div>
       )}
+      <div className="chip-filter">
+        {["All", "Active", "Retired", "Sold"].map((s) => (
+          <button key={s} className={`chip-filter-btn ${statusFilter === s ? "chip-active" : ""}`} onClick={() => setStatusFilter(s)}>{s}</button>
+        ))}
+      </div>
 
-      {showModal && (
-        <DogModal dog={modalDog} onClose={() => setShowModal(false)} onSave={saveDog} onDelete={modalDog ? () => removeDog(modalDog.id) : null} />
+      {animals.length === 0 ? (
+        <EmptyState icon="paw" title="No animals here yet" body="Add your first animal — dog, cattle, goat, sheep, pig, rabbit, or a poultry batch — to start tracking records." actionLabel="Add animal" onAction={openNew} />
+      ) : (
+        <div className="dog-grid">
+          {animals.map((a) => {
+            const sp = speciesOf(a.species);
+            return (
+              <div className="dog-card" key={a.id} onClick={() => openEdit(a)}>
+                <div className="dog-photo">
+                  {a.photo ? <img src={a.photo} alt={a.name} /> : <Icon name={a.species === "cattle" ? "cow" : a.species === "poultry" ? "egg" : "paw"} size={28} style={{ opacity: 0.35 }} />}
+                  <span className={`status-pill status-${a.status?.toLowerCase()}`}>{a.status}</span>
+                </div>
+                <div className="dog-info">
+                  <div className="dog-name">{a.name}</div>
+                  <div className="dog-breed">{sp.label}{a.breed ? ` · ${a.breed}` : ""}</div>
+                  <div className="dog-meta">
+                    {a.trackingType === "Batch" ? (
+                      <span>{a.count || 0} head · {a.sex || "Mixed"}</span>
+                    ) : (
+                      <><span>{a.sex}</span><span className="dot">·</span><span>{a.dob ? fmtDate(a.dob) : "DOB not set"}</span></>
+                    )}
+                  </div>
+                  {a.regNo && <div className="dog-reg">ID/Tag: {a.regNo}</div>}
+                </div>
+              </div>
+            );
+          })}
+        </div>
       )}
+
+      {showModal && <AnimalModal animal={modalAnimal} onClose={() => setShowModal(false)} onSave={saveAnimal} onDelete={modalAnimal ? () => removeAnimal(modalAnimal.id) : null} />}
     </div>
   );
 }
 
-function DogModal({ dog, onClose, onSave, onDelete }) {
-  const [form, setForm] = useState(
-    dog || { name: "", breed: "", dob: "", regNo: "", sex: "Female", status: "Active", photo: null, certificates: [] }
-  );
+function AnimalModal({ animal, onClose, onSave, onDelete }) {
+  const [form, setForm] = useState(animal || {
+    name: "", species: "dog", speciesOther: "", breed: "", trackingType: "Individual",
+    dob: "", regNo: "", sex: "Female", status: "Active", count: "", photo: null, certificates: [],
+  });
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
+  const sp = speciesOf(form.species);
+  const isBatchCapable = form.species === "poultry" || form.species === "rabbit" || form.species === "other";
 
   return (
-    <Modal title={dog ? "Edit dog" : "Add a dog"} onClose={onClose}>
+    <Modal title={animal ? "Edit animal" : "Add an animal"} onClose={onClose}>
       <div className="form-grid-2">
-        <Field label="Name"><input value={form.name} onChange={(e) => set("name", e.target.value)} placeholder="e.g. Amani" /></Field>
-        <Field label="Breed"><input value={form.breed} onChange={(e) => set("breed", e.target.value)} placeholder="e.g. Labrador Retriever" /></Field>
-        <Field label="Date of birth"><input type="date" value={form.dob} onChange={(e) => set("dob", e.target.value)} /></Field>
-        <Field label="Microchip / Reg. no."><input value={form.regNo} onChange={(e) => set("regNo", e.target.value)} placeholder="e.g. KE-2024-0091" /></Field>
-        <Field label="Sex">
-          <select value={form.sex} onChange={(e) => set("sex", e.target.value)}>
-            <option>Female</option><option>Male</option>
+        <Field label="Name / Tag"><input value={form.name} onChange={(e) => set("name", e.target.value)} placeholder="e.g. Malaika, or 'Layer flock A'" /></Field>
+        <Field label="Species">
+          <select value={form.species} onChange={(e) => set("species", e.target.value)}>
+            {SPECIES_LIST.map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}
           </select>
         </Field>
+        {form.species === "other" && (
+          <Field label="Species name"><input value={form.speciesOther} onChange={(e) => set("speciesOther", e.target.value)} placeholder="e.g. Turkey, Bee colony" /></Field>
+        )}
+        <Field label="Breed / Type"><input value={form.breed} onChange={(e) => set("breed", e.target.value)} placeholder="e.g. Friesian, Kenbro, Toggenburg" /></Field>
+
+        {isBatchCapable && (
+          <Field label="Tracking type">
+            <select value={form.trackingType} onChange={(e) => set("trackingType", e.target.value)}>
+              <option>Individual</option><option>Batch</option>
+            </select>
+          </Field>
+        )}
+
+        {form.trackingType === "Batch" ? (
+          <Field label="Count (head in batch)"><input type="number" min="0" value={form.count} onChange={(e) => set("count", e.target.value)} /></Field>
+        ) : (
+          <>
+            <Field label="Date of birth"><input type="date" value={form.dob} onChange={(e) => set("dob", e.target.value)} /></Field>
+            <Field label="Sex">
+              <select value={form.sex} onChange={(e) => set("sex", e.target.value)}><option>Female</option><option>Male</option></select>
+            </Field>
+          </>
+        )}
+        <Field label="ID / Tag / Microchip no."><input value={form.regNo} onChange={(e) => set("regNo", e.target.value)} placeholder="e.g. GT-07" /></Field>
         <Field label="Status">
-          <select value={form.status} onChange={(e) => set("status", e.target.value)}>
-            <option>Active</option><option>Retired</option><option>Sold</option>
-          </select>
+          <select value={form.status} onChange={(e) => set("status", e.target.value)}><option>Active</option><option>Retired</option><option>Sold</option></select>
         </Field>
       </div>
 
-      <FileDrop label="Profile photo" accept="image/*" existing={form.photo ? [{ id: "p", name: "Profile photo", type: "image" }] : []}
-        onFile={(res) => set("photo", res.dataURL)}
-        onRemoveExisting={() => set("photo", null)} />
-
-      <FileDrop label="Certificates (pedigree, health clearances)" accept="image/*,application/pdf" multiple
+      <FileDrop label="Photo" accept="image/*" existing={form.photo ? [{ id: "p", name: "Photo", type: "image" }] : []}
+        onFile={(res) => set("photo", res.dataURL)} onRemoveExisting={() => set("photo", null)} />
+      <FileDrop label="Certificates / documents (pedigree, health clearances)" accept="image/*,application/pdf" multiple
         existing={form.certificates}
         onFile={(res) => set("certificates", [...form.certificates, { id: uid(), name: res.name, dataURL: res.dataURL, type: res.type }])}
         onRemoveExisting={(id) => set("certificates", form.certificates.filter((c) => c.id !== id))} />
 
       <div className="modal-actions">
-        {onDelete && <button className="btn btn-danger-ghost" onClick={onDelete}><Icon name="trash" size={15} /> Remove dog</button>}
+        {onDelete && <button className="btn btn-danger-ghost" onClick={onDelete}><Icon name="trash" size={15} /> Remove</button>}
         <div className="spacer" />
         <button className="btn btn-ghost" onClick={onClose}>Cancel</button>
-        <button className="btn btn-primary" disabled={!form.name.trim()} onClick={() => onSave({ ...form, id: dog?.id })}>
-          <Icon name="check" size={15} /> Save dog
+        <button className="btn btn-primary" disabled={!form.name.trim()} onClick={() => onSave({ ...form, id: animal?.id })}>
+          <Icon name="check" size={15} /> Save
         </button>
       </div>
     </Modal>
@@ -645,86 +789,75 @@ function DogModal({ dog, onClose, onSave, onDelete }) {
 }
 
 /* ============================================================
-   HEAT & BREEDING TRACKER
+   BREEDING TRACKER (generalized heat/service tracker)
    ============================================================ */
 
-function HeatTrackerView({ data, mutate }) {
+function BreedingView({ data, mutate }) {
   const [showModal, setShowModal] = useState(false);
   const [editing, setEditing] = useState(null);
-
   const openNew = () => { setEditing(null); setShowModal(true); };
 
-  const saveHeat = ({ heatRecord, createMating, sireInfo }) => {
+  const femalesAndBatches = data.animals.filter((a) => a.status === "Active" && (a.sex === "Female" || a.trackingType === "Batch"));
+
+  const saveBreeding = ({ log, createEvent, sireInfo }) => {
     mutate((d) => {
-      let heats = editing
-        ? d.heats.map((h) => (h.id === heatRecord.id ? heatRecord : h))
-        : [...d.heats, { ...heatRecord, id: uid() }];
+      let logs = editing ? d.breedingLogs.map((h) => (h.id === log.id ? log : h)) : [...d.breedingLogs, { ...log, id: uid() }];
+      let events = d.breedingEvents;
+      const finalLog = logs.find((h) => (editing ? h.id === log.id : h.animalId === log.animalId && h.cycleStart === log.cycleStart)) || log;
 
-      let matings = d.matings;
-      const finalHeat = heats.find((h) => (editing ? h.id === heatRecord.id : true) && h.dogId === heatRecord.dogId && h.heatStart === heatRecord.heatStart) || heatRecord;
-
-      if (createMating && heatRecord.status === "Mated") {
-        const dam = d.dogs.find((dg) => dg.id === heatRecord.dogId);
-        const matingId = uid();
-        const newMating = {
-          id: matingId,
-          damId: dam?.id || "",
-          damName: dam?.name || "Unknown",
-          sireId: sireInfo.sireId || "",
-          sireName: sireInfo.sireName || "Unassigned sire",
-          matingDate: heatRecord.breedingDate,
-          expectedWhelpingDate: addDays(heatRecord.breedingDate, 63),
-          source: "heat-tracker",
-          heatId: heatRecord.id || null,
-        };
-        matings = [...matings, newMating];
-        heats = heats.map((h) => (h === finalHeat || h.id === finalHeat.id ? { ...h, matingId } : h));
+      if (createEvent && log.status === "Mated") {
+        const dam = d.animals.find((a) => a.id === log.animalId);
+        const eventId = uid();
+        events = [...events, {
+          id: eventId,
+          damId: dam?.id || "", damName: dam?.name || "Unknown",
+          sireId: sireInfo.sireId || "", sireName: sireInfo.sireName || "Unassigned",
+          species: dam?.species || "other",
+          breedingDate: log.breedingDate,
+          expectedBirth: log.expectedBirth,
+          source: "breeding-tracker",
+          logId: log.id || null,
+        }];
+        logs = logs.map((h) => (h === finalLog || h.id === finalLog.id ? { ...h, eventId } : h));
       }
-      return { ...d, heats, matings };
+      return { ...d, breedingLogs: logs, breedingEvents: events };
     });
     setShowModal(false);
   };
-
-  const removeHeat = (id) => {
-    mutate((d) => ({ ...d, heats: d.heats.filter((h) => h.id !== id) }));
+  const removeBreeding = (id) => {
+    mutate((d) => ({ ...d, breedingLogs: d.breedingLogs.filter((h) => h.id !== id) }));
     setShowModal(false);
   };
 
-  const sorted = [...data.heats].sort((a, b) => (b.heatStart || "").localeCompare(a.heatStart || ""));
+  const sorted = [...data.breedingLogs].sort((a, b) => (b.cycleStart || "").localeCompare(a.cycleStart || ""));
 
   return (
     <div className="view-pad">
       <div className="view-head">
-        <div>
-          <h1>Heat Tracker</h1>
-          <p className="view-sub">Breeding date and next-expected-heat are calculated for you.</p>
-        </div>
-        <button className="btn btn-primary" onClick={openNew} disabled={data.dogs.length === 0}><Icon name="plus" size={16} /> Log heat cycle</button>
+        <div><h1>Breeding Tracker</h1><p className="view-sub">Expected birth date and next cycle are calculated per species — dogs, cattle, goats, sheep, pigs, rabbits, and poultry incubation all use different windows.</p></div>
+        <button className="btn btn-primary" onClick={openNew} disabled={femalesAndBatches.length === 0}><Icon name="plus" size={16} /> Log breeding cycle</button>
       </div>
 
-      {data.dogs.length === 0 ? (
-        <EmptyState icon="heat" title="Add a dog first" body="You'll need at least one dog on file before you can log a heat cycle." />
+      {femalesAndBatches.length === 0 ? (
+        <EmptyState icon="heat" title="Add a female animal or batch first" body="You'll need at least one active female (or a batch, for poultry/rabbits) on file before logging a breeding cycle." />
       ) : sorted.length === 0 ? (
-        <EmptyState icon="heat" title="No heat cycles logged" body="Log a heat start date and LeashLink will calculate the breeding window and next expected heat automatically." actionLabel="Log heat cycle" onAction={openNew} />
+        <EmptyState icon="heat" title="No breeding cycles logged" body="Log a cycle/service date and LeashLink calculates the expected birth window and next cycle automatically, per species." actionLabel="Log breeding cycle" onAction={openNew} />
       ) : (
         <div className="table-wrap">
           <table>
-            <thead>
-              <tr>
-                <th>Dog</th><th>Heat start</th><th>Status</th><th>Breeding date</th><th>Next expected heat</th><th></th>
-              </tr>
-            </thead>
+            <thead><tr><th>Animal</th><th>Species</th><th>Cycle / service date</th><th>Status</th><th>Expected birth</th><th></th></tr></thead>
             <tbody>
               {sorted.map((h) => {
-                const dog = data.dogs.find((d) => d.id === h.dogId);
+                const animal = data.animals.find((a) => a.id === h.animalId);
+                const sp = speciesOf(animal?.species);
                 return (
                   <tr key={h.id} onClick={() => { setEditing(h); setShowModal(true); }} className="row-clickable">
-                    <td className="cell-strong">{dog?.name || "Unknown dog"}</td>
-                    <td>{fmtDate(h.heatStart)}</td>
+                    <td className="cell-strong">{animal?.name || "Unknown"}</td>
+                    <td>{sp.label}</td>
+                    <td>{fmtDate(h.cycleStart)}</td>
                     <td><Badge tone={h.status === "Mated" ? "green" : h.status === "Skipped" ? "slate" : "amber"}>{h.status || "Pending"}</Badge></td>
-                    <td>{fmtDate(h.breedingDate)}</td>
-                    <td>{fmtDate(h.expectedHeatDate)}</td>
-                    <td>{h.matingId && <Badge tone="sky">Linked to mating</Badge>}</td>
+                    <td>{fmtDate(h.expectedBirth)}</td>
+                    <td>{h.eventId && <Badge tone="sky">Linked</Badge>}</td>
                   </tr>
                 );
               })}
@@ -734,184 +867,171 @@ function HeatTrackerView({ data, mutate }) {
       )}
 
       {showModal && (
-        <HeatModal heat={editing} dogs={data.dogs} onClose={() => setShowModal(false)} onSave={saveHeat}
-          onDelete={editing ? () => removeHeat(editing.id) : null} />
+        <BreedingModal log={editing} animals={femalesAndBatches} allAnimals={data.animals} onClose={() => setShowModal(false)} onSave={saveBreeding}
+          onDelete={editing ? () => removeBreeding(editing.id) : null} />
       )}
     </div>
   );
 }
 
-function HeatModal({ heat, dogs, onClose, onSave, onDelete }) {
-  const females = dogs.filter((d) => d.sex === "Female");
-  const males = dogs.filter((d) => d.sex === "Male");
-  const [dogId, setDogId] = useState(heat?.dogId || females[0]?.id || "");
-  const [heatStart, setHeatStart] = useState(heat?.heatStart || todayISO());
-  const [status, setStatus] = useState(heat?.status || "");
+function BreedingModal({ log, animals, allAnimals, onClose, onSave, onDelete }) {
+  const [animalId, setAnimalId] = useState(log?.animalId || animals[0]?.id || "");
+  const animal = allAnimals.find((a) => a.id === animalId);
+  const sp = speciesOf(animal?.species);
+  const isPoultry = animal?.species === "poultry";
+  const [birdType, setBirdType] = useState("Chicken");
+  const [cycleStart, setCycleStart] = useState(log?.cycleStart || todayISO());
+  const [status, setStatus] = useState(log?.status || "");
   const [sireId, setSireId] = useState("");
   const [sireCustom, setSireCustom] = useState("");
-  const alreadyLinked = !!heat?.matingId;
+  const alreadyLinked = !!log?.eventId;
 
-  const breedingDate = addDays(heatStart, 9);
-  const expectedHeatDate = addMonths(heatStart, 6);
+  const males = allAnimals.filter((a) => a.species === animal?.species && a.sex === "Male" && a.trackingType !== "Batch");
+  const gestation = isPoultry ? POULTRY_INCUBATION[birdType] : sp.gestationDays;
+  const breedingDate = sp.cycleOffsetDays > 0 ? addDays(cycleStart, sp.cycleOffsetDays) : cycleStart;
+  const expectedBirth = addDays(breedingDate, gestation);
+  const nextCycle = sp.cycleIntervalDays > 0 ? addDays(cycleStart, sp.cycleIntervalDays) : "";
 
   const submit = () => {
-    const heatRecord = {
-      id: heat?.id,
-      dogId,
-      heatStart,
-      status,
-      breedingDate,
-      expectedHeatDate,
-      matingId: heat?.matingId || null,
-    };
+    const logRecord = { id: log?.id, animalId, cycleStart, status, breedingDate, expectedBirth, nextCycle, eventId: log?.eventId || null };
     const sire = males.find((m) => m.id === sireId);
-    onSave({
-      heatRecord,
-      createMating: status === "Mated" && !alreadyLinked,
-      sireInfo: { sireId: sire?.id || "", sireName: sire ? sire.name : sireCustom.trim() },
-    });
+    onSave({ log: logRecord, createEvent: status === "Mated" && !alreadyLinked, sireInfo: { sireId: sire?.id || "", sireName: sire ? sire.name : sireCustom.trim() } });
   };
 
   return (
-    <Modal title={heat ? "Edit heat cycle" : "Log heat cycle"} onClose={onClose}>
+    <Modal title={log ? "Edit breeding cycle" : "Log breeding cycle"} onClose={onClose}>
       <div className="form-grid-2">
-        <Field label="Dog">
-          <select value={dogId} onChange={(e) => setDogId(e.target.value)} disabled={females.length === 0}>
-            {females.length === 0 && <option value="">No female dogs on file</option>}
-            {females.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
+        <Field label={sp.unit === "batch" ? "Batch" : "Female animal"}>
+          <select value={animalId} onChange={(e) => setAnimalId(e.target.value)}>
+            {animals.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
           </select>
         </Field>
-        <Field label="Heat start date">
-          <input type="date" value={heatStart} onChange={(e) => setHeatStart(e.target.value)} />
-        </Field>
+        {isPoultry && (
+          <Field label="Bird type (sets incubation length)">
+            <select value={birdType} onChange={(e) => setBirdType(e.target.value)}>
+              {Object.keys(POULTRY_INCUBATION).map((b) => <option key={b}>{b}</option>)}
+            </select>
+          </Field>
+        )}
+        <Field label={sp.cycleLabel}><input type="date" value={cycleStart} onChange={(e) => setCycleStart(e.target.value)} /></Field>
         <Field label="Status">
           <select value={status} onChange={(e) => setStatus(e.target.value)}>
             <option value="">Pending</option>
-            <option value="Mated">Mated</option>
-            <option value="Skipped">Skipped</option>
+            <option value="Mated">{sp.bredLabel}</option>
+            <option value="Skipped">Skipped / not bred</option>
           </select>
         </Field>
       </div>
 
       <div className="calc-row">
-        <div className="calc-chip"><span>Breeding date</span><strong>{fmtDate(breedingDate)}</strong><em>heat start + 9 days</em></div>
-        <div className="calc-chip"><span>Next expected heat</span><strong>{fmtDate(expectedHeatDate)}</strong><em>heat start + 6 months</em></div>
+        {sp.cycleOffsetDays > 0 && <div className="calc-chip"><span>Breeding date</span><strong>{fmtDate(breedingDate)}</strong><em>cycle start + {sp.cycleOffsetDays}d</em></div>}
+        <div className="calc-chip"><span>Expected {sp.birthVerb.toLowerCase()}</span><strong>{fmtDate(expectedBirth)}</strong><em>+{gestation} days gestation</em></div>
+        {nextCycle && <div className="calc-chip"><span>Next cycle expected</span><strong>{fmtDate(nextCycle)}</strong><em>+{sp.cycleIntervalDays} days</em></div>}
       </div>
 
       {status === "Mated" && !alreadyLinked && (
         <div className="automation-box">
-          <div className="automation-title"><Icon name="check" size={15} /> Marking this "Mated" will automatically create a linked record in Matings &amp; Litters.</div>
+          <div className="automation-title"><Icon name="check" size={15} /> Marking this "{sp.bredLabel}" will automatically create a linked record in Births &amp; Offspring.</div>
           <div className="form-grid-2">
-            <Field label="Sire (if on file)">
+            <Field label={`${sp.sireLabel} (if on file)`}>
               <select value={sireId} onChange={(e) => setSireId(e.target.value)}>
                 <option value="">— Not on file —</option>
                 {males.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
               </select>
             </Field>
-            {!sireId && (
-              <Field label="Sire name (external stud)">
-                <input value={sireCustom} onChange={(e) => setSireCustom(e.target.value)} placeholder="e.g. Neighbour's stud, Rex" />
-              </Field>
-            )}
+            {!sireId && <Field label={`${sp.sireLabel} name (external)`}><input value={sireCustom} onChange={(e) => setSireCustom(e.target.value)} placeholder="e.g. Neighbour's bull" /></Field>}
           </div>
         </div>
       )}
-      {status === "Mated" && alreadyLinked && (
-        <div className="automation-box automation-done"><Icon name="check" size={15} /> Already linked to a mating record.</div>
-      )}
+      {status === "Mated" && alreadyLinked && <div className="automation-box automation-done"><Icon name="check" size={15} /> Already linked to a record in Births &amp; Offspring.</div>}
 
       <div className="modal-actions">
         {onDelete && <button className="btn btn-danger-ghost" onClick={onDelete}><Icon name="trash" size={15} /> Delete</button>}
         <div className="spacer" />
         <button className="btn btn-ghost" onClick={onClose}>Cancel</button>
-        <button className="btn btn-primary" disabled={!dogId || !heatStart} onClick={submit}><Icon name="check" size={15} /> Save</button>
+        <button className="btn btn-primary" disabled={!animalId || !cycleStart} onClick={submit}><Icon name="check" size={15} /> Save</button>
       </div>
     </Modal>
   );
 }
 
 /* ============================================================
-   MATINGS & LITTERS
+   BIRTHS & OFFSPRING (generalized matings/litters)
    ============================================================ */
 
-function LittersView({ data, mutate }) {
-  const [matingModal, setMatingModal] = useState(false);
-  const [litterModal, setLitterModal] = useState(null); // mating object or 'edit' target
+function BirthsView({ data, mutate }) {
+  const [eventModal, setEventModal] = useState(false);
+  const [birthModal, setBirthModal] = useState(null);
 
-  const saveMating = (mating) => {
-    mutate((d) => ({ ...d, matings: [...d.matings, { ...mating, id: uid(), source: "manual" }] }));
-    setMatingModal(false);
+  const saveEvent = (ev) => {
+    mutate((d) => ({ ...d, breedingEvents: [...d.breedingEvents, { ...ev, id: uid(), source: "manual" }] }));
+    setEventModal(false);
   };
-  const removeMating = (id) => {
-    mutate((d) => ({ ...d, matings: d.matings.filter((m) => m.id !== id), litters: d.litters.filter((l) => l.matingId !== id) }));
+  const removeEvent = (id) => {
+    mutate((d) => ({ ...d, breedingEvents: d.breedingEvents.filter((m) => m.id !== id), birthRecords: d.birthRecords.filter((l) => l.eventId !== id) }));
   };
-
-  const saveLitter = (litter) => {
+  const saveBirth = (rec) => {
     mutate((d) => {
-      const exists = d.litters.some((l) => l.id === litter.id);
-      return { ...d, litters: exists ? d.litters.map((l) => (l.id === litter.id ? litter : l)) : [...d.litters, { ...litter, id: uid() }] };
+      const exists = d.birthRecords.some((l) => l.id === rec.id);
+      return { ...d, birthRecords: exists ? d.birthRecords.map((l) => (l.id === rec.id ? rec : l)) : [...d.birthRecords, { ...rec, id: uid() }] };
     });
-    setLitterModal(null);
+    setBirthModal(null);
   };
-  const removeLitter = (id) => {
-    mutate((d) => ({ ...d, litters: d.litters.filter((l) => l.id !== id) }));
-    setLitterModal(null);
+  const removeBirth = (id) => {
+    mutate((d) => ({ ...d, birthRecords: d.birthRecords.filter((l) => l.id !== id) }));
+    setBirthModal(null);
   };
 
-  const sortedMatings = [...data.matings].sort((a, b) => (b.matingDate || "").localeCompare(a.matingDate || ""));
+  const sortedEvents = [...data.breedingEvents].sort((a, b) => (b.breedingDate || "").localeCompare(a.breedingDate || ""));
 
   return (
     <div className="view-pad">
       <div className="view-head">
-        <div>
-          <h1>Matings &amp; Litters</h1>
-          <p className="view-sub">Expected whelping date is calculated as mating date + 63 days.</p>
-        </div>
-        <button className="btn btn-primary" onClick={() => setMatingModal(true)}><Icon name="plus" size={16} /> Add mating</button>
+        <div><h1>Births &amp; Offspring</h1><p className="view-sub">Expected birth date is calculated from each species' gestation length.</p></div>
+        <button className="btn btn-primary" onClick={() => setEventModal(true)}><Icon name="plus" size={16} /> Add breeding record</button>
       </div>
 
-      {sortedMatings.length === 0 ? (
-        <EmptyState icon="litter" title="No matings recorded yet" body="Add a mating manually, or mark a heat cycle as “Mated” in the Heat Tracker to create one automatically." actionLabel="Add mating" onAction={() => setMatingModal(true)} />
+      {sortedEvents.length === 0 ? (
+        <EmptyState icon="litter" title="No breeding records yet" body="Add one manually, or mark a cycle as bred in the Breeding Tracker to create one automatically." actionLabel="Add breeding record" onAction={() => setEventModal(true)} />
       ) : (
         <div className="mating-list">
-          {sortedMatings.map((m) => {
-            const litter = data.litters.find((l) => l.matingId === m.id);
+          {sortedEvents.map((m) => {
+            const birth = data.birthRecords.find((l) => l.eventId === m.id);
+            const sp = speciesOf(m.species);
             return (
               <div className="mating-card" key={m.id}>
                 <div className="mating-top">
                   <div>
                     <div className="mating-pair">{m.damName} <span className="cross">×</span> {m.sireName}</div>
                     <div className="mating-dates">
-                      Mated {fmtDate(m.matingDate)}
-                      {m.source === "heat-tracker" && <Badge tone="sky">From heat tracker</Badge>}
+                      {sp.label} · {sp.bredLabel} {fmtDate(m.breedingDate)}
+                      {m.source === "breeding-tracker" && <Badge tone="sky">From breeding tracker</Badge>}
                     </div>
                   </div>
-                  <button className="icon-btn" onClick={() => removeMating(m.id)} aria-label="Remove mating"><Icon name="trash" size={16} /></button>
+                  <button className="icon-btn" onClick={() => removeEvent(m.id)} aria-label="Remove record"><Icon name="trash" size={16} /></button>
                 </div>
                 <div className="mating-mid">
-                  <div className="calc-chip"><span>Expected whelping</span><strong>{fmtDate(m.expectedWhelpingDate)}</strong><em>mating date + 63 days</em></div>
-                  {(() => { const dt = daysUntil(m.expectedWhelpingDate); return dt !== null && dt >= 0 && !litter ? <Badge tone="amber">{dt === 0 ? "Due today" : `Due in ${dt}d`}</Badge> : null; })()}
+                  <div className="calc-chip"><span>Expected {sp.birthVerb.toLowerCase()}</span><strong>{fmtDate(m.expectedBirth)}</strong><em>+{sp.gestationDays}d gestation</em></div>
+                  {(() => { const dt = daysUntil(m.expectedBirth); return dt !== null && dt >= 0 && !birth ? <Badge tone="amber">{dt === 0 ? "Due today" : `Due in ${dt}d`}</Badge> : null; })()}
                 </div>
 
-                {litter ? (
-                  <div className="litter-summary" onClick={() => setLitterModal({ mating: m, litter })}>
+                {birth ? (
+                  <div className="litter-summary" onClick={() => setBirthModal({ event: m, birth })}>
                     <div className="litter-summary-row">
-                      <span><strong>{litter.totalSize}</strong> puppies</span>
-                      <span>{litter.males}M / {litter.females}F</span>
-                      <span>Labor: {litter.laborDuration || "—"}</span>
+                      <span><strong>{birth.totalSize}</strong> {sp.offspringLabel.toLowerCase()}{birth.totalSize === 1 ? "" : "s"}</span>
+                      <span>{birth.males}M / {birth.females}F</span>
+                      <span>Labor: {birth.laborDuration || "—"}</span>
                       <Icon name="edit" size={14} />
                     </div>
-                    {litter.puppies?.length > 0 && (
+                    {birth.offspring?.length > 0 && (
                       <div className="puppy-chip-row">
-                        {litter.puppies.map((p) => (
-                          <span key={p.id} className={`puppy-chip puppy-${p.status?.toLowerCase()}`}>{p.name || p.sex} · {p.status}</span>
-                        ))}
+                        {birth.offspring.map((p) => <span key={p.id} className={`puppy-chip puppy-${p.status?.toLowerCase()}`}>{p.name || p.sex} · {p.status}</span>)}
                       </div>
                     )}
                   </div>
                 ) : (
-                  <button className="btn btn-ghost btn-sm" onClick={() => setLitterModal({ mating: m, litter: null })}>
-                    <Icon name="plus" size={14} /> Record litter details
+                  <button className="btn btn-ghost btn-sm" onClick={() => setBirthModal({ event: m, birth: null })}>
+                    <Icon name="plus" size={14} /> Record {sp.birthVerb.toLowerCase()} details
                   </button>
                 )}
               </div>
@@ -920,117 +1040,106 @@ function LittersView({ data, mutate }) {
         </div>
       )}
 
-      {matingModal && <MatingModal dogs={data.dogs} onClose={() => setMatingModal(false)} onSave={saveMating} />}
-      {litterModal && (
-        <LitterModal mating={litterModal.mating} litter={litterModal.litter}
-          onClose={() => setLitterModal(null)} onSave={saveLitter}
-          onDelete={litterModal.litter ? () => removeLitter(litterModal.litter.id) : null} />
+      {eventModal && <BreedingEventModal animals={data.animals} onClose={() => setEventModal(false)} onSave={saveEvent} />}
+      {birthModal && (
+        <BirthRecordModal event={birthModal.event} birth={birthModal.birth} onClose={() => setBirthModal(null)} onSave={saveBirth}
+          onDelete={birthModal.birth ? () => removeBirth(birthModal.birth.id) : null} />
       )}
     </div>
   );
 }
 
-function MatingModal({ dogs, onClose, onSave }) {
-  const females = dogs.filter((d) => d.sex === "Female");
-  const males = dogs.filter((d) => d.sex === "Male");
-  const [damId, setDamId] = useState(females[0]?.id || "");
+function BreedingEventModal({ animals, onClose, onSave }) {
+  const [species, setSpecies] = useState("dog");
+  const sp = speciesOf(species);
+  const females = animals.filter((a) => a.species === species && (a.sex === "Female" || a.trackingType === "Batch"));
+  const males = animals.filter((a) => a.species === species && a.sex === "Male" && a.trackingType !== "Batch");
+  const [damId, setDamId] = useState("");
   const [sireId, setSireId] = useState("");
   const [sireCustom, setSireCustom] = useState("");
-  const [matingDate, setMatingDate] = useState(todayISO());
-
-  const expected = addDays(matingDate, 63);
+  const [breedingDate, setBreedingDate] = useState(todayISO());
+  const expected = addDays(breedingDate, sp.gestationDays);
 
   const submit = () => {
     const dam = females.find((f) => f.id === damId);
     const sire = males.find((m) => m.id === sireId);
     onSave({
-      damId: dam?.id || "", damName: dam?.name || "Unknown dam",
-      sireId: sire?.id || "", sireName: sire ? sire.name : (sireCustom.trim() || "Unassigned sire"),
-      matingDate, expectedWhelpingDate: expected,
+      damId: dam?.id || "", damName: dam?.name || "Unknown", sireId: sire?.id || "",
+      sireName: sire ? sire.name : (sireCustom.trim() || "Unassigned"), species, breedingDate, expectedBirth: expected,
     });
   };
 
   return (
-    <Modal title="Add mating">
+    <Modal title="Add breeding record">
       <div className="form-grid-2">
-        <Field label="Dam (female)">
+        <Field label="Species">
+          <select value={species} onChange={(e) => { setSpecies(e.target.value); setDamId(""); setSireId(""); }}>
+            {SPECIES_LIST.filter((s) => s.key !== "other").map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}
+          </select>
+        </Field>
+        <Field label={sp.damLabel}>
           <select value={damId} onChange={(e) => setDamId(e.target.value)}>
-            {females.length === 0 && <option value="">No female dogs on file</option>}
+            <option value="">— Select —</option>
             {females.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
           </select>
         </Field>
-        <Field label="Sire (if on file)">
+        <Field label={`${sp.sireLabel} (if on file)`}>
           <select value={sireId} onChange={(e) => setSireId(e.target.value)}>
             <option value="">— External / not on file —</option>
             {males.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
           </select>
         </Field>
-        {!sireId && (
-          <Field label="Sire name (external stud)">
-            <input value={sireCustom} onChange={(e) => setSireCustom(e.target.value)} placeholder="e.g. Stud owner's dog" />
-          </Field>
-        )}
-        <Field label="Mating date">
-          <input type="date" value={matingDate} onChange={(e) => setMatingDate(e.target.value)} />
-        </Field>
+        {!sireId && <Field label={`${sp.sireLabel} name (external)`}><input value={sireCustom} onChange={(e) => setSireCustom(e.target.value)} placeholder="e.g. Neighbour's stud" /></Field>}
+        <Field label={sp.cycleLabel}><input type="date" value={breedingDate} onChange={(e) => setBreedingDate(e.target.value)} /></Field>
       </div>
       <div className="calc-row">
-        <div className="calc-chip"><span>Expected whelping date</span><strong>{fmtDate(expected)}</strong><em>mating date + 63 days</em></div>
+        <div className="calc-chip"><span>Expected {sp.birthVerb.toLowerCase()}</span><strong>{fmtDate(expected)}</strong><em>+{sp.gestationDays}d gestation</em></div>
       </div>
       <div className="modal-actions">
         <div className="spacer" />
         <button className="btn btn-ghost" onClick={onClose}>Cancel</button>
-        <button className="btn btn-primary" disabled={!damId} onClick={submit}><Icon name="check" size={15} /> Save mating</button>
+        <button className="btn btn-primary" disabled={!damId} onClick={submit}><Icon name="check" size={15} /> Save</button>
       </div>
     </Modal>
   );
 }
 
-function LitterModal({ mating, litter, onClose, onSave, onDelete }) {
-  const [laborDuration, setLaborDuration] = useState(litter?.laborDuration || "");
-  const [males, setMales] = useState(litter?.males ?? 0);
-  const [females, setFemales] = useState(litter?.females ?? 0);
-  const [puppies, setPuppies] = useState(litter?.puppies || []);
+function BirthRecordModal({ event, birth, onClose, onSave, onDelete }) {
+  const sp = speciesOf(event.species);
+  const [laborDuration, setLaborDuration] = useState(birth?.laborDuration || "");
+  const [males, setMales] = useState(birth?.males ?? 0);
+  const [females, setFemales] = useState(birth?.females ?? 0);
+  const [offspring, setOffspring] = useState(birth?.offspring || []);
   const totalSize = Number(males || 0) + Number(females || 0);
 
-  const addPuppy = () => setPuppies([...puppies, { id: uid(), name: "", sex: "Male", status: "Available", color: "" }]);
-  const updatePuppy = (id, patch) => setPuppies(puppies.map((p) => (p.id === id ? { ...p, ...patch } : p)));
-  const removePuppy = (id) => setPuppies(puppies.filter((p) => p.id !== id));
+  const addOffspring = () => setOffspring([...offspring, { id: uid(), name: "", sex: "Male", status: "Available", color: "" }]);
+  const updateOffspring = (id, patch) => setOffspring(offspring.map((p) => (p.id === id ? { ...p, ...patch } : p)));
+  const removeOffspring = (id) => setOffspring(offspring.filter((p) => p.id !== id));
 
-  const submit = () => {
-    onSave({
-      id: litter?.id,
-      matingId: mating.id,
-      laborDuration,
-      males: Number(males || 0),
-      females: Number(females || 0),
-      totalSize,
-      puppies,
-    });
-  };
+  const submit = () => onSave({ id: birth?.id, eventId: event.id, laborDuration, males: Number(males || 0), females: Number(females || 0), totalSize, offspring });
 
   return (
-    <Modal title={`Litter — ${mating.damName} × ${mating.sireName}`} wide>
+    <Modal title={`${sp.birthLabel} — ${event.damName} × ${event.sireName}`} wide>
       <div className="form-grid-2">
-        <Field label="Labor duration" hint="e.g. 4h 20m"><input value={laborDuration} onChange={(e) => setLaborDuration(e.target.value)} placeholder="e.g. 3h 45m" /></Field>
-        <Field label="Total litter size"><input value={totalSize} disabled /></Field>
+        <Field label="Labor / process duration" hint="e.g. 3h 45m — leave blank if not tracked"><input value={laborDuration} onChange={(e) => setLaborDuration(e.target.value)} placeholder="e.g. 3h 45m" /></Field>
+        <Field label={`Total ${sp.offspringLabel.toLowerCase()}s`}><input value={totalSize} disabled /></Field>
         <Field label="Males"><input type="number" min="0" value={males} onChange={(e) => setMales(e.target.value)} /></Field>
         <Field label="Females"><input type="number" min="0" value={females} onChange={(e) => setFemales(e.target.value)} /></Field>
       </div>
 
       <div className="puppy-section">
-        <div className="panel-head"><h3>Puppies</h3><button className="btn btn-ghost btn-sm" onClick={addPuppy}><Icon name="plus" size={13} /> Add puppy</button></div>
-        {puppies.length === 0 ? <div className="panel-empty">No individual puppies logged yet.</div> : (
+        <div className="panel-head"><h3>{sp.offspringLabel}s</h3><button className="btn btn-ghost btn-sm" onClick={addOffspring}><Icon name="plus" size={13} /> Add {sp.offspringLabel.toLowerCase()}</button></div>
+        {offspring.length === 0 ? <div className="panel-empty">No individual {sp.offspringLabel.toLowerCase()}s logged yet.</div> : (
           <div className="puppy-rows">
-            {puppies.map((p) => (
+            {offspring.map((p) => (
               <div className="puppy-row" key={p.id}>
-                <input placeholder="Name / ID" value={p.name} onChange={(e) => updatePuppy(p.id, { name: e.target.value })} />
-                <select value={p.sex} onChange={(e) => updatePuppy(p.id, { sex: e.target.value })}><option>Male</option><option>Female</option></select>
-                <input placeholder="Color/markings" value={p.color} onChange={(e) => updatePuppy(p.id, { color: e.target.value })} />
-                <select value={p.status} onChange={(e) => updatePuppy(p.id, { status: e.target.value })}>
+                <input placeholder="Name / ID" value={p.name} onChange={(e) => updateOffspring(p.id, { name: e.target.value })} />
+                <select value={p.sex} onChange={(e) => updateOffspring(p.id, { sex: e.target.value })}><option>Male</option><option>Female</option></select>
+                <input placeholder="Color/markings" value={p.color} onChange={(e) => updateOffspring(p.id, { color: e.target.value })} />
+                <select value={p.status} onChange={(e) => updateOffspring(p.id, { status: e.target.value })}>
                   <option>Available</option><option>Reserved</option><option>Sold</option><option>Kept</option>
                 </select>
-                <button className="icon-btn" onClick={() => removePuppy(p.id)}><Icon name="trash" size={14} /></button>
+                <button className="icon-btn" onClick={() => removeOffspring(p.id)}><Icon name="trash" size={14} /></button>
               </div>
             ))}
           </div>
@@ -1038,10 +1147,202 @@ function LitterModal({ mating, litter, onClose, onSave, onDelete }) {
       </div>
 
       <div className="modal-actions">
-        {onDelete && <button className="btn btn-danger-ghost" onClick={onDelete}><Icon name="trash" size={15} /> Delete litter</button>}
+        {onDelete && <button className="btn btn-danger-ghost" onClick={onDelete}><Icon name="trash" size={15} /> Delete</button>}
         <div className="spacer" />
         <button className="btn btn-ghost" onClick={onClose}>Cancel</button>
-        <button className="btn btn-primary" onClick={submit}><Icon name="check" size={15} /> Save litter</button>
+        <button className="btn btn-primary" onClick={submit}><Icon name="check" size={15} /> Save</button>
+      </div>
+    </Modal>
+  );
+}
+
+/* ============================================================
+   HEALTH RECORDS
+   ============================================================ */
+
+const HEALTH_TYPES = ["Vaccination", "Deworming", "Treatment", "Vet Visit", "Other"];
+
+function HealthView({ data, mutate }) {
+  const [showModal, setShowModal] = useState(false);
+  const [editing, setEditing] = useState(null);
+  const openNew = () => { setEditing(null); setShowModal(true); };
+
+  const save = (rec) => {
+    mutate((d) => {
+      const exists = d.healthRecords.some((h) => h.id === rec.id);
+      return { ...d, healthRecords: exists ? d.healthRecords.map((h) => (h.id === rec.id ? rec : h)) : [...d.healthRecords, { ...rec, id: uid() }] };
+    });
+    setShowModal(false);
+  };
+  const remove = (id) => { mutate((d) => ({ ...d, healthRecords: d.healthRecords.filter((h) => h.id !== id) })); setShowModal(false); };
+
+  const sorted = [...data.healthRecords].sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+
+  return (
+    <div className="view-pad">
+      <div className="view-head">
+        <div><h1>Health Records</h1><p className="view-sub">Vaccinations, dewormings, treatments and vet visits, with due-date reminders.</p></div>
+        <button className="btn btn-primary" onClick={openNew} disabled={data.animals.length === 0}><Icon name="plus" size={16} /> Log health record</button>
+      </div>
+
+      {data.animals.length === 0 ? (
+        <EmptyState icon="syringe" title="Add an animal first" body="You'll need at least one animal on file before logging health records." />
+      ) : sorted.length === 0 ? (
+        <EmptyState icon="syringe" title="No health records yet" body="Log vaccinations, treatments, and dewormings — LeashLink will flag anything coming due." actionLabel="Log health record" onAction={openNew} />
+      ) : (
+        <div className="table-wrap">
+          <table>
+            <thead><tr><th>Animal</th><th>Type</th><th>Given</th><th>Next due</th><th>Notes</th></tr></thead>
+            <tbody>
+              {sorted.map((h) => {
+                const animal = data.animals.find((a) => a.id === h.animalId);
+                const dt = daysUntil(h.nextDue);
+                const dueTone = dt === null ? "slate" : dt < 0 ? "red" : dt <= 14 ? "amber" : "green";
+                const dueLabel = dt === null ? "—" : dt < 0 ? `${Math.abs(dt)}d overdue` : dt === 0 ? "Due today" : `in ${dt}d`;
+                return (
+                  <tr key={h.id} className="row-clickable" onClick={() => { setEditing(h); setShowModal(true); }}>
+                    <td className="cell-strong">{animal?.name || "Unknown"}</td>
+                    <td>{h.label || h.type}</td>
+                    <td>{fmtDate(h.date)}</td>
+                    <td>{h.nextDue ? <><span>{fmtDate(h.nextDue)}</span> <Badge tone={dueTone}>{dueLabel}</Badge></> : "—"}</td>
+                    <td className="cell-truncate">{h.notes || "—"}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {showModal && <HealthModal record={editing} animals={data.animals} onClose={() => setShowModal(false)} onSave={save} onDelete={editing ? () => remove(editing.id) : null} />}
+    </div>
+  );
+}
+
+function HealthModal({ record, animals, onClose, onSave, onDelete }) {
+  const [form, setForm] = useState(record || { animalId: animals[0]?.id || "", type: "Vaccination", label: "", date: todayISO(), nextDue: "", notes: "" });
+  const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
+  return (
+    <Modal title={record ? "Edit health record" : "Log health record"}>
+      <div className="form-grid-2">
+        <Field label="Animal">
+          <select value={form.animalId} onChange={(e) => set("animalId", e.target.value)}>
+            {animals.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+          </select>
+        </Field>
+        <Field label="Type">
+          <select value={form.type} onChange={(e) => set("type", e.target.value)}>{HEALTH_TYPES.map((t) => <option key={t}>{t}</option>)}</select>
+        </Field>
+        <Field label="Label" hint="e.g. FMD booster, Ivermectin dose"><input value={form.label} onChange={(e) => set("label", e.target.value)} placeholder="What was given/done" /></Field>
+        <Field label="Date given"><input type="date" value={form.date} onChange={(e) => set("date", e.target.value)} /></Field>
+        <Field label="Next due (optional)"><input type="date" value={form.nextDue} onChange={(e) => set("nextDue", e.target.value)} /></Field>
+      </div>
+      <Field label="Notes"><textarea rows={2} value={form.notes} onChange={(e) => set("notes", e.target.value)} placeholder="Dosage, vet name, observations…" /></Field>
+      <div className="modal-actions">
+        {onDelete && <button className="btn btn-danger-ghost" onClick={onDelete}><Icon name="trash" size={15} /> Delete</button>}
+        <div className="spacer" />
+        <button className="btn btn-ghost" onClick={onClose}>Cancel</button>
+        <button className="btn btn-primary" disabled={!form.animalId || !form.label.trim()} onClick={() => onSave({ ...form, id: record?.id })}><Icon name="check" size={15} /> Save</button>
+      </div>
+    </Modal>
+  );
+}
+
+/* ============================================================
+   PRODUCTION LOG
+   ============================================================ */
+
+const PRODUCTION_UNITS = { Milk: "Litres", Eggs: "Count", Wool: "Kg", Other: "Units" };
+
+function ProductionView({ data, mutate }) {
+  const [showModal, setShowModal] = useState(false);
+  const [editing, setEditing] = useState(null);
+  const openNew = () => { setEditing(null); setShowModal(true); };
+
+  const save = (rec) => {
+    mutate((d) => {
+      const exists = d.productionLogs.some((p) => p.id === rec.id);
+      return { ...d, productionLogs: exists ? d.productionLogs.map((p) => (p.id === rec.id ? rec : p)) : [...d.productionLogs, { ...rec, id: uid() }] };
+    });
+    setShowModal(false);
+  };
+  const remove = (id) => { mutate((d) => ({ ...d, productionLogs: d.productionLogs.filter((p) => p.id !== id) })); setShowModal(false); };
+
+  const sorted = [...data.productionLogs].sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+  const totals = useMemo(() => {
+    const map = {};
+    data.productionLogs.forEach((p) => { map[p.type] = map[p.type] || { qty: 0, unit: p.unit }; map[p.type].qty += Number(p.quantity || 0); });
+    return Object.entries(map);
+  }, [data.productionLogs]);
+
+  return (
+    <div className="view-pad">
+      <div className="view-head">
+        <div><h1>Production Log</h1><p className="view-sub">Milk, eggs, wool — whatever your animals produce.</p></div>
+        <button className="btn btn-primary" onClick={openNew} disabled={data.animals.length === 0}><Icon name="plus" size={16} /> Log production</button>
+      </div>
+
+      {totals.length > 0 && (
+        <div className="stat-grid stat-grid-3">
+          {totals.slice(0, 3).map(([type, v]) => (
+            <StatCard key={type} icon="droplet" tone="sky" label={`Total ${type.toLowerCase()}`} value={`${v.qty.toLocaleString()} ${v.unit}`} />
+          ))}
+        </div>
+      )}
+
+      {data.animals.length === 0 ? (
+        <EmptyState icon="droplet" title="Add an animal first" body="You'll need at least one animal on file before logging production." />
+      ) : sorted.length === 0 ? (
+        <EmptyState icon="droplet" title="No production logged yet" body="Track milk, eggs, or wool over time to see trends and tie them to income." actionLabel="Log production" onAction={openNew} />
+      ) : (
+        <div className="table-wrap">
+          <table>
+            <thead><tr><th>Date</th><th>Animal</th><th>Type</th><th>Quantity</th><th>Notes</th></tr></thead>
+            <tbody>
+              {sorted.map((p) => {
+                const animal = data.animals.find((a) => a.id === p.animalId);
+                return (
+                  <tr key={p.id} className="row-clickable" onClick={() => { setEditing(p); setShowModal(true); }}>
+                    <td>{fmtDate(p.date)}</td>
+                    <td className="cell-strong">{animal?.name || "Unknown"}</td>
+                    <td>{p.type}</td>
+                    <td>{p.quantity} {p.unit}</td>
+                    <td className="cell-truncate">{p.notes || "—"}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {showModal && <ProductionModal record={editing} animals={data.animals} onClose={() => setShowModal(false)} onSave={save} onDelete={editing ? () => remove(editing.id) : null} />}
+    </div>
+  );
+}
+
+function ProductionModal({ record, animals, onClose, onSave, onDelete }) {
+  const [form, setForm] = useState(record || { animalId: animals[0]?.id || "", type: "Milk", quantity: "", unit: "Litres", date: todayISO(), notes: "" });
+  const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
+  const setType = (t) => setForm((f) => ({ ...f, type: t, unit: PRODUCTION_UNITS[t] || "Units" }));
+  return (
+    <Modal title={record ? "Edit production log" : "Log production"}>
+      <div className="form-grid-2">
+        <Field label="Animal / batch">
+          <select value={form.animalId} onChange={(e) => set("animalId", e.target.value)}>{animals.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</select>
+        </Field>
+        <Field label="Type">
+          <select value={form.type} onChange={(e) => setType(e.target.value)}>{Object.keys(PRODUCTION_UNITS).map((t) => <option key={t}>{t}</option>)}</select>
+        </Field>
+        <Field label={`Quantity (${form.unit})`}><input type="number" min="0" step="0.1" value={form.quantity} onChange={(e) => set("quantity", e.target.value)} /></Field>
+        <Field label="Date"><input type="date" value={form.date} onChange={(e) => set("date", e.target.value)} /></Field>
+      </div>
+      <Field label="Notes"><textarea rows={2} value={form.notes} onChange={(e) => set("notes", e.target.value)} placeholder="Buyer, quality notes, etc." /></Field>
+      <div className="modal-actions">
+        {onDelete && <button className="btn btn-danger-ghost" onClick={onDelete}><Icon name="trash" size={15} /> Delete</button>}
+        <div className="spacer" />
+        <button className="btn btn-ghost" onClick={onClose}>Cancel</button>
+        <button className="btn btn-primary" disabled={!form.animalId || !form.quantity} onClick={() => onSave({ ...form, id: record?.id })}><Icon name="check" size={15} /> Save</button>
       </div>
     </Modal>
   );
@@ -1051,13 +1352,12 @@ function LitterModal({ mating, litter, onClose, onSave, onDelete }) {
    FINANCIAL LEDGER
    ============================================================ */
 
-const CATEGORIES = ["Vet", "Food", "Sale", "Stud Fee", "Grooming", "Supplies", "Registration", "Other"];
+const CATEGORIES = ["Feed", "Vet", "Sale", "Milk Sale", "Egg Sale", "Breeding Fee", "Labor", "Grooming", "Supplies", "Registration", "Other"];
 
 function FinancesView({ data, mutate }) {
   const [showModal, setShowModal] = useState(false);
   const [editing, setEditing] = useState(null);
   const [typeFilter, setTypeFilter] = useState("All");
-
   const openNew = () => { setEditing(null); setShowModal(true); };
 
   const save = (record) => {
@@ -1067,24 +1367,16 @@ function FinancesView({ data, mutate }) {
     });
     setShowModal(false);
   };
-  const remove = (id) => {
-    mutate((d) => ({ ...d, finances: d.finances.filter((f) => f.id !== id) }));
-    setShowModal(false);
-  };
+  const remove = (id) => { mutate((d) => ({ ...d, finances: d.finances.filter((f) => f.id !== id) })); setShowModal(false); };
 
-  const filtered = data.finances.filter((f) => typeFilter === "All" || f.type === typeFilter)
-    .sort((a, b) => (b.date || "").localeCompare(a.date || ""));
-
+  const filtered = data.finances.filter((f) => typeFilter === "All" || f.type === typeFilter).sort((a, b) => (b.date || "").localeCompare(a.date || ""));
   const income = data.finances.filter((f) => f.type === "Income").reduce((s, f) => s + Number(f.amount || 0), 0);
   const expense = data.finances.filter((f) => f.type === "Expense").reduce((s, f) => s + Number(f.amount || 0), 0);
 
   return (
     <div className="view-pad">
       <div className="view-head">
-        <div>
-          <h1>Finances</h1>
-          <p className="view-sub">Every income and expense, with receipts attached.</p>
-        </div>
+        <div><h1>Finances</h1><p className="view-sub">Every income and expense, with receipts attached.</p></div>
         <button className="btn btn-primary" onClick={openNew}><Icon name="plus" size={16} /> Add transaction</button>
       </div>
 
@@ -1095,13 +1387,11 @@ function FinancesView({ data, mutate }) {
       </div>
 
       <div className="chip-filter">
-        {["All", "Income", "Expense"].map((s) => (
-          <button key={s} className={`chip-filter-btn ${typeFilter === s ? "chip-active" : ""}`} onClick={() => setTypeFilter(s)}>{s}</button>
-        ))}
+        {["All", "Income", "Expense"].map((s) => <button key={s} className={`chip-filter-btn ${typeFilter === s ? "chip-active" : ""}`} onClick={() => setTypeFilter(s)}>{s}</button>)}
       </div>
 
       {filtered.length === 0 ? (
-        <EmptyState icon="finance" title="No transactions yet" body="Log income and expenses to see your kennel's financial picture, receipts included." actionLabel="Add transaction" onAction={openNew} />
+        <EmptyState icon="finance" title="No transactions yet" body="Log income and expenses to see your farm's financial picture, receipts included." actionLabel="Add transaction" onAction={openNew} />
       ) : (
         <div className="table-wrap">
           <table>
@@ -1128,44 +1418,27 @@ function FinancesView({ data, mutate }) {
 }
 
 function FinanceModal({ record, onClose, onSave, onDelete }) {
-  const [form, setForm] = useState(record || {
-    date: todayISO(), type: "Expense", category: "Vet", amount: "", description: "", receipt: null, commLog: [],
-  });
+  const [form, setForm] = useState(record || { date: todayISO(), type: "Expense", category: "Feed", amount: "", description: "", receipt: null, commLog: [] });
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
-
   return (
     <Modal title={record ? "Edit transaction" : "Add transaction"}>
       <div className="form-grid-2">
         <Field label="Date"><input type="date" value={form.date} onChange={(e) => set("date", e.target.value)} /></Field>
-        <Field label="Type">
-          <select value={form.type} onChange={(e) => set("type", e.target.value)}><option>Income</option><option>Expense</option></select>
-        </Field>
-        <Field label="Category">
-          <select value={form.category} onChange={(e) => set("category", e.target.value)}>
-            {CATEGORIES.map((c) => <option key={c}>{c}</option>)}
-          </select>
-        </Field>
+        <Field label="Type"><select value={form.type} onChange={(e) => set("type", e.target.value)}><option>Income</option><option>Expense</option></select></Field>
+        <Field label="Category"><select value={form.category} onChange={(e) => set("category", e.target.value)}>{CATEGORIES.map((c) => <option key={c}>{c}</option>)}</select></Field>
         <Field label="Amount (KSH)"><input type="number" min="0" value={form.amount} onChange={(e) => set("amount", e.target.value)} placeholder="0" /></Field>
       </div>
       <Field label="Description"><textarea rows={2} value={form.description} onChange={(e) => set("description", e.target.value)} placeholder="What's this for?" /></Field>
-
-      <FileDrop label="Receipt (image or PDF)" accept="image/*,application/pdf"
-        existing={form.receipt ? [{ id: "r", name: "Receipt", type: "image" }] : []}
-        onFile={(res) => set("receipt", res.dataURL)}
-        onRemoveExisting={() => set("receipt", null)} />
-
-      <FileDrop label="Communication log (buyer / stud owner messages)" accept="image/*,application/pdf,text/plain" multiple
-        existing={form.commLog}
+      <FileDrop label="Receipt (image or PDF)" accept="image/*,application/pdf" existing={form.receipt ? [{ id: "r", name: "Receipt", type: "image" }] : []}
+        onFile={(res) => set("receipt", res.dataURL)} onRemoveExisting={() => set("receipt", null)} />
+      <FileDrop label="Communication log (buyer / stud owner messages)" accept="image/*,application/pdf,text/plain" multiple existing={form.commLog}
         onFile={(res) => set("commLog", [...form.commLog, { id: uid(), name: res.name, dataURL: res.dataURL, type: res.type }])}
         onRemoveExisting={(id) => set("commLog", form.commLog.filter((c) => c.id !== id))} />
-
       <div className="modal-actions">
         {onDelete && <button className="btn btn-danger-ghost" onClick={onDelete}><Icon name="trash" size={15} /> Delete</button>}
         <div className="spacer" />
         <button className="btn btn-ghost" onClick={onClose}>Cancel</button>
-        <button className="btn btn-primary" disabled={!form.amount} onClick={() => onSave({ ...form, id: record?.id })}>
-          <Icon name="check" size={15} /> Save transaction
-        </button>
+        <button className="btn btn-primary" disabled={!form.amount} onClick={() => onSave({ ...form, id: record?.id })}><Icon name="check" size={15} /> Save transaction</button>
       </div>
     </Modal>
   );
@@ -1181,87 +1454,57 @@ function BillingView({ account, onSubscribe }) {
   const trialEnd = new Date(account.trialEnd);
   const trialDaysLeft = Math.max(0, Math.ceil((trialEnd - new Date()) / 86400000));
   const inTrial = !account.subscribed && trialDaysLeft > 0;
-  const expired = !account.subscribed && trialDaysLeft <= 0;
 
-  const pay = () => {
-    setPaying(true);
-    setTimeout(() => {
-      setPaying(false);
-      onSubscribe();
-    }, 1800);
-  };
+  const pay = () => { setPaying(true); setTimeout(() => { setPaying(false); onSubscribe(); }, 1800); };
 
   return (
     <div className="view-pad">
       <div className="view-head"><div><h1>Billing</h1><p className="view-sub">Your plan and payment details.</p></div></div>
-
       <div className="billing-grid">
         <div className="panel billing-status">
           <h3>Current status</h3>
           {account.subscribed ? (
-            <>
-              <Badge tone="green">Subscribed</Badge>
-              <p className="billing-line">300 KSH/month · renews {fmtDate(account.subscriptionRenewsAt?.slice(0, 10))}</p>
-            </>
+            <><Badge tone="green">Subscribed</Badge><p className="billing-line">300 KSH/month · renews {fmtDate(account.subscriptionRenewsAt?.slice(0, 10))}</p></>
           ) : inTrial ? (
-            <>
-              <Badge tone="amber">Free trial</Badge>
-              <p className="billing-line">{trialDaysLeft} day{trialDaysLeft === 1 ? "" : "s"} left in your free trial.</p>
-            </>
+            <><Badge tone="amber">Free trial</Badge><p className="billing-line">{trialDaysLeft} day{trialDaysLeft === 1 ? "" : "s"} left in your free trial.</p></>
           ) : (
-            <>
-              <Badge tone="red">Trial ended</Badge>
-              <p className="billing-line">Subscribe to keep using LeashLink.</p>
-            </>
+            <><Badge tone="red">Trial ended</Badge><p className="billing-line">Subscribe to keep using LeashLink.</p></>
           )}
         </div>
-
         <div className="panel billing-pay">
           <h3>Subscribe — 300 KSH / month</h3>
-          <p className="billing-line">Full access to Dogs, Heat Tracker, Litters and Finances, billed monthly.</p>
-          <Field label="M-Pesa phone number">
-            <input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="07XX XXX XXX" />
-          </Field>
+          <p className="billing-line">Full access to Animals, Breeding, Births, Health, Production and Finances, billed monthly.</p>
+          <Field label="M-Pesa phone number"><input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="07XX XXX XXX" /></Field>
           <button className="btn btn-primary btn-block" disabled={paying || account.subscribed} onClick={pay}>
             {paying ? "Waiting for M-Pesa confirmation…" : account.subscribed ? "Already subscribed" : "Pay 300 KSH via M-Pesa"}
           </button>
           <p className="billing-note">This demo simulates an STK push and confirms automatically after a few seconds.</p>
         </div>
       </div>
-
       <div className="panel billing-disclosure">
         <h3>What's real here, and what a production launch still needs</h3>
         <ul>
-          <li><strong>Working now:</strong> account creation, 7-day trial timer, the 300 KSH paywall gate, and every calculation (breeding date, expected heat, expected whelping) — all enforced live in this prototype.</li>
-          <li><strong>Simulated:</strong> the M-Pesa payment above is mocked — it doesn't move real money. A live version needs Safaricom's Daraja API (or Stripe) wired up through a real backend server, with your business's paybill/till credentials.</li>
-          <li><strong>Simplified storage:</strong> photos, certificates and receipts are stored as part of your account data in this environment rather than a dedicated object store like Amazon S3 or Cloudflare R2, which a production deployment would use for larger files and stronger access control.</li>
+          <li><strong>Working now:</strong> account creation, 7-day trial timer, the 300 KSH paywall gate, guest browsing, and every species-specific calculation (breeding date, expected birth, next cycle, incubation) — all enforced live in this prototype.</li>
+          <li><strong>Simulated:</strong> the M-Pesa payment above is mocked. A live version needs Safaricom's Daraja API (or Stripe) wired through a real backend server, with your business's paybill/till credentials.</li>
+          <li><strong>Simplified storage:</strong> photos, certificates and receipts are stored as part of your account data in this environment rather than a dedicated object store like Amazon S3 or Cloudflare R2.</li>
         </ul>
       </div>
     </div>
   );
 }
 
-/* ============================================================
-   PAYWALL
-   ============================================================ */
-
 function PaywallOverlay({ account, onSubscribe }) {
   const [paying, setPaying] = useState(false);
   const [phone, setPhone] = useState("");
-  const pay = () => {
-    setPaying(true);
-    setTimeout(() => { setPaying(false); onSubscribe(); }, 1800);
-  };
+  const pay = () => { setPaying(true); setTimeout(() => { setPaying(false); onSubscribe(); }, 1800); };
   return (
     <div className="paywall-backdrop">
       <div className="paywall-card">
         <LeashMark size={32} />
         <h2>Your free trial has ended</h2>
-        <p>Subscribe for 300 KSH/month to keep managing {account.kennelName}'s dogs, heat cycles, litters and finances.</p>
+        <p>Subscribe for 300 KSH/month to keep managing {account.kennelName}'s animals, breeding, health, production and finances.</p>
         <Field label="M-Pesa phone number"><input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="07XX XXX XXX" /></Field>
-        <button className="btn btn-primary btn-block" disabled={paying} onClick={pay}>
-          {paying ? "Waiting for M-Pesa confirmation…" : "Pay 300 KSH via M-Pesa"}
-        </button>
+        <button className="btn btn-primary btn-block" disabled={paying} onClick={pay}>{paying ? "Waiting for M-Pesa confirmation…" : "Pay 300 KSH via M-Pesa"}</button>
         <p className="billing-note">Simulated payment for this prototype — confirms automatically.</p>
       </div>
     </div>
@@ -1269,8 +1512,7 @@ function PaywallOverlay({ account, onSubscribe }) {
 }
 
 /* ============================================================
-   ERROR BOUNDARY — surfaces real render errors instead of a
-   silent blank/stuck screen.
+   ERROR BOUNDARY
    ============================================================ */
 
 class ErrorBoundary extends React.Component {
@@ -1298,11 +1540,7 @@ class ErrorBoundary extends React.Component {
    ============================================================ */
 
 export default function App() {
-  return (
-    <ErrorBoundary>
-      <AppInner />
-    </ErrorBoundary>
-  );
+  return <ErrorBoundary><AppInner /></ErrorBoundary>;
 }
 
 function AppInner() {
@@ -1314,25 +1552,22 @@ function AppInner() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
   const [storageWarning, setStorageWarning] = useState(false);
+  const [guestMode, setGuestMode] = useState(false);
+  const [showConvert, setShowConvert] = useState(false);
   const pendingAccountRef = useRef(null);
+  const guestDataRef = useRef(null);
+
+  useEffect(() => { guestDataRef.current = data; }, [data]);
 
   useEffect(() => {
     (async () => {
-      try {
-        const accs = await loadAccounts();
-        setAccounts(accs);
-      } catch (e) {
-        console.error("LeashLink: boot load failed", e);
-      }
+      try { setAccounts(await loadAccounts()); } catch (e) { console.error("LeashLink: boot load failed", e); }
       setBooting(false);
     })();
   }, []);
 
   const enterApp = (acc) => {
-    setAccount(acc);
-    setView("dashboard");
-    setAuthBusy(false);
-    pendingAccountRef.current = null;
+    setAccount(acc); setView("dashboard"); setAuthBusy(false); pendingAccountRef.current = null;
   };
 
   const handleAuth = async (acc, isNew) => {
@@ -1342,10 +1577,12 @@ function AppInner() {
       if (isNew) {
         const accs = [...accounts, acc];
         setAccounts(accs);
+        // Carry over anything explored in guest mode into the new real account.
+        const seedData = guestMode && guestDataRef.current ? guestDataRef.current : emptyData();
         const ok1 = await saveAccounts(accs);
-        const ok2 = await saveAccountData(acc.id, emptyData());
+        const ok2 = await saveAccountData(acc.id, seedData);
         if (!ok1 || !ok2) setStorageWarning(true);
-        setData(emptyData());
+        setData(seedData);
       } else {
         const existing = await loadAccountData(acc.id);
         setData(existing || emptyData());
@@ -1354,25 +1591,22 @@ function AppInner() {
       console.error("LeashLink: auth flow error", e);
       setStorageWarning(true);
     } finally {
-      // Always let the person into the app — persistence is best-effort,
-      // it should never trap someone on the registration or login screen.
+      setGuestMode(false);
+      setShowConvert(false);
       enterApp(acc);
     }
   };
 
-  const forceEnter = () => {
-    if (pendingAccountRef.current) {
-      setStorageWarning(true);
-      enterApp(pendingAccountRef.current);
-    }
-  };
+  const forceEnter = () => { if (pendingAccountRef.current) { setStorageWarning(true); setGuestMode(false); setShowConvert(false); enterApp(pendingAccountRef.current); } };
 
-  const logout = () => { setAccount(null); setData(emptyData()); setView("dashboard"); };
+  const startGuest = () => { setGuestMode(true); setData(buildDemoData()); setView("dashboard"); };
+
+  const logout = () => { setAccount(null); setData(emptyData()); setView("dashboard"); setGuestMode(false); setShowConvert(false); };
 
   const mutate = (updater) => {
     setData((prev) => {
       const next = updater(prev);
-      saveAccountData(account.id, next);
+      if (account) saveAccountData(account.id, next);
       return next;
     });
   };
@@ -1381,32 +1615,57 @@ function AppInner() {
     const now = new Date();
     const updated = { ...account, subscribed: true, subscriptionRenewsAt: new Date(now.getTime() + 30 * 86400000).toISOString() };
     const next = accounts.map((a) => (a.id === account.id ? updated : a));
-    setAccounts(next);
-    setAccount(updated);
-    await saveAccounts(next);
+    setAccounts(next); setAccount(updated); await saveAccounts(next);
   };
 
-  if (booting) {
-    return <div className="boot-screen"><LeashMark size={34} /></div>;
-  }
+  if (booting) return <div className="boot-screen"><LeashMark size={34} /></div>;
 
   if (!account) {
+    if (guestMode && !showConvert) {
+      const trialBadge = <span className="trial-pill trial-warn">Demo mode</span>;
+      return (
+        <div className="app-shell">
+          <GlobalStyle />
+          <Sidebar view={view} setView={setView} kennelName="Demo Farm" onLogout={() => setGuestMode(false)}
+            mobileOpen={mobileOpen} setMobileOpen={setMobileOpen} trialBadge={trialBadge} guestMode onSignUp={() => setShowConvert(true)} />
+          <div className="app-main">
+            <div className="topbar">
+              <button className="icon-btn mobile-only" onClick={() => setMobileOpen(true)}><Icon name="menu" size={20} /></button>
+              <div className="topbar-title">{NAV.find((n) => n.key === view)?.label}</div>
+              {trialBadge}
+            </div>
+            <div className="guest-banner">
+              <span><Icon name="explore" size={14} /> You're exploring sample data. Nothing here is saved yet.</span>
+              <button className="btn btn-primary btn-sm" onClick={() => setShowConvert(true)}>Sign up to save your data</button>
+            </div>
+            <div className="app-content">
+              {view === "dashboard" ? <Dashboard data={data} setView={setView} />
+              : view === "animals" ? <AnimalsView data={data} mutate={mutate} />
+              : view === "breeding" ? <BreedingView data={data} mutate={mutate} />
+              : view === "births" ? <BirthsView data={data} mutate={mutate} />
+              : view === "health" ? <HealthView data={data} mutate={mutate} />
+              : view === "production" ? <ProductionView data={data} mutate={mutate} />
+              : view === "finances" ? <FinancesView data={data} mutate={mutate} />
+              : null}
+            </div>
+          </div>
+        </div>
+      );
+    }
     return (
       <>
         <GlobalStyle />
-        <AuthScreen onAuth={handleAuth} accounts={accounts} busy={authBusy} forceEnter={forceEnter} />
+        <AuthScreen onAuth={handleAuth} accounts={accounts} busy={authBusy} forceEnter={forceEnter}
+          onExploreGuest={startGuest} guestConvertHint={guestMode && showConvert} />
       </>
     );
   }
 
   const trialDaysLeft = Math.max(0, Math.ceil((new Date(account.trialEnd) - new Date()) / 86400000));
   const locked = !account.subscribed && trialDaysLeft <= 0;
-
-  const trialBadge = account.subscribed
-    ? <span className="trial-pill trial-ok">Subscribed</span>
-    : trialDaysLeft > 0
-      ? <span className="trial-pill trial-warn">{trialDaysLeft}d trial left</span>
-      : <span className="trial-pill trial-bad">Trial ended</span>;
+  const trialBadge = account.subscribed ? <span className="trial-pill trial-ok">Subscribed</span>
+    : trialDaysLeft > 0 ? <span className="trial-pill trial-warn">{trialDaysLeft}d trial left</span>
+    : <span className="trial-pill trial-bad">Trial ended</span>;
 
   return (
     <div className="app-shell">
@@ -1426,12 +1685,13 @@ function AppInner() {
           </div>
         )}
         <div className="app-content">
-          {locked && view !== "billing" ? (
-            <BillingView account={account} onSubscribe={subscribe} />
-          ) : view === "dashboard" ? <Dashboard data={data} setView={setView} />
-          : view === "dogs" ? <DogsView data={data} mutate={mutate} />
-          : view === "heat" ? <HeatTrackerView data={data} mutate={mutate} />
-          : view === "litters" ? <LittersView data={data} mutate={mutate} />
+          {locked && view !== "billing" ? <BillingView account={account} onSubscribe={subscribe} />
+          : view === "dashboard" ? <Dashboard data={data} setView={setView} />
+          : view === "animals" ? <AnimalsView data={data} mutate={mutate} />
+          : view === "breeding" ? <BreedingView data={data} mutate={mutate} />
+          : view === "births" ? <BirthsView data={data} mutate={mutate} />
+          : view === "health" ? <HealthView data={data} mutate={mutate} />
+          : view === "production" ? <ProductionView data={data} mutate={mutate} />
           : view === "finances" ? <FinancesView data={data} mutate={mutate} />
           : view === "billing" ? <BillingView account={account} onSubscribe={subscribe} />
           : null}
@@ -1452,26 +1712,15 @@ function GlobalStyle() {
       @import url('https://fonts.googleapis.com/css2?family=Sora:wght@500;600;700;800&family=Inter:wght@400;500;600;700&display=swap');
 
       :root{
-        --deep-blue:#0B3D66;
-        --deep-blue-dark:#072849;
-        --sky-blue:#2C86C7;
-        --sky-blue-light:#5AA6DA;
-        --ice-blue:#E9F3FB;
-        --ice-blue-mid:#CFE7F7;
-        --slate-900:#152233;
-        --slate-700:#3A4A5E;
-        --slate-500:#6B7A8D;
-        --slate-300:#D4DEE7;
-        --slate-100:#F4F8FB;
+        --deep-blue:#0B3D66; --deep-blue-dark:#072849;
+        --sky-blue:#2C86C7; --sky-blue-light:#5AA6DA;
+        --ice-blue:#E9F3FB; --ice-blue-mid:#CFE7F7;
+        --slate-900:#152233; --slate-700:#3A4A5E; --slate-500:#6B7A8D; --slate-300:#D4DEE7; --slate-100:#F4F8FB;
         --white:#FFFFFF;
-        --green:#1C8A5D;
-        --green-bg:#E5F5EC;
-        --red:#C0392B;
-        --red-bg:#FBEAE8;
-        --amber:#A9701C;
-        --amber-bg:#FBF1E1;
+        --green:#1C8A5D; --green-bg:#E5F5EC;
+        --red:#C0392B; --red-bg:#FBEAE8;
+        --amber:#A9701C; --amber-bg:#FBF1E1;
       }
-
       *{ box-sizing:border-box; }
       .ll-root, .app-shell, .auth-shell, .boot-screen { font-family:'Inter',system-ui,sans-serif; color:var(--slate-900); }
       h1,h2,h3{ font-family:'Sora',system-ui,sans-serif; margin:0; letter-spacing:-0.01em; }
@@ -1485,11 +1734,11 @@ function GlobalStyle() {
       .auth-shell{ display:grid; grid-template-columns: 1.1fr 1fr; min-height:640px; background:var(--white); border-radius:18px; overflow:hidden; box-shadow:0 20px 60px rgba(11,61,102,0.18); }
       .auth-visual{ background:linear-gradient(160deg,var(--deep-blue),var(--deep-blue-dark)); color:var(--white); padding:44px 40px; display:flex; flex-direction:column; justify-content:space-between; position:relative; overflow:hidden; }
       .auth-brand{ display:flex; align-items:center; gap:10px; font-family:'Sora'; font-weight:700; font-size:19px; }
-      .auth-visual-copy h1{ font-size:34px; line-height:1.15; font-weight:700; margin-bottom:14px; max-width:380px; }
-      .auth-visual-copy p{ color:rgba(255,255,255,0.78); font-size:15px; line-height:1.6; max-width:360px; }
+      .auth-visual-copy h1{ font-size:30px; line-height:1.18; font-weight:700; margin-bottom:14px; max-width:400px; }
+      .auth-visual-copy p{ color:rgba(255,255,255,0.78); font-size:14.5px; line-height:1.6; max-width:380px; }
       .leash-line{ margin-top:10px; }
-      .auth-form-side{ display:flex; align-items:center; justify-content:center; padding:40px; }
-      .auth-card{ width:100%; max-width:360px; }
+      .auth-form-side{ display:flex; align-items:center; justify-content:center; padding:40px; overflow-y:auto; }
+      .auth-card{ width:100%; max-width:380px; }
       .auth-tabs{ display:flex; background:var(--slate-100); border-radius:10px; padding:4px; margin-bottom:22px; }
       .auth-tabs button{ flex:1; border:none; background:transparent; padding:9px 10px; border-radius:8px; font-weight:600; font-size:13.5px; color:var(--slate-500); }
       .auth-tabs button.active{ background:var(--white); color:var(--deep-blue); box-shadow:0 1px 4px rgba(11,61,102,0.15); }
@@ -1499,14 +1748,19 @@ function GlobalStyle() {
       .linklike{ background:none; border:none; color:var(--sky-blue); font-weight:600; padding:0; }
       .form-error{ background:var(--red-bg); color:var(--red); font-size:13px; padding:9px 12px; border-radius:8px; margin-bottom:14px; }
       .form-error-neutral{ background:var(--slate-100); color:var(--slate-700); margin-top:10px; margin-bottom:0; text-align:center; }
+      .auth-divider{ display:flex; align-items:center; gap:10px; margin:14px 0; color:var(--slate-500); font-size:12px; }
+      .auth-divider::before, .auth-divider::after{ content:""; flex:1; height:1px; background:var(--slate-300); }
+
+      /* ---------- Species tiles (onboarding) ---------- */
+      .species-tiles{ display:flex; flex-wrap:wrap; gap:7px; margin-top:4px; }
+      .species-tile{ display:flex; align-items:center; gap:6px; background:var(--white); border:1.5px solid var(--slate-300); border-radius:20px; padding:6px 12px; font-size:12.5px; font-weight:600; color:var(--slate-700); }
+      .species-tile-active{ background:var(--ice-blue); border-color:var(--sky-blue); color:var(--deep-blue); }
 
       /* ---------- Fields / inputs ---------- */
       .field{ display:flex; flex-direction:column; gap:6px; margin-bottom:14px; }
       .field-label{ font-size:12.5px; font-weight:600; color:var(--slate-700); }
       .field-hint{ font-size:11.5px; color:var(--slate-500); }
-      input, select, textarea{
-        border:1.5px solid var(--slate-300); border-radius:9px; padding:9px 11px; font-size:14px; color:var(--slate-900); background:var(--white); outline:none; transition:border-color .15s;
-      }
+      input, select, textarea{ border:1.5px solid var(--slate-300); border-radius:9px; padding:9px 11px; font-size:14px; color:var(--slate-900); background:var(--white); outline:none; transition:border-color .15s; }
       input:disabled{ background:var(--slate-100); color:var(--slate-500); }
       input:focus, select:focus, textarea:focus{ border-color:var(--sky-blue); box-shadow:0 0 0 3px rgba(44,134,199,0.15); }
       textarea{ resize:vertical; font-family:inherit; }
@@ -1537,25 +1791,28 @@ function GlobalStyle() {
       .trial-ok{ background:rgba(28,138,93,0.25); color:#BEEBD3; }
       .trial-warn{ background:rgba(233,180,60,0.25); color:#F4D99A; }
       .trial-bad{ background:rgba(192,57,43,0.3); color:#F5B5AD; }
-      .sidebar-nav{ display:flex; flex-direction:column; gap:2px; flex:1; margin-top:6px; }
+      .sidebar-nav{ display:flex; flex-direction:column; gap:2px; flex:1; margin-top:6px; overflow-y:auto; }
       .nav-item{ display:flex; align-items:center; gap:11px; background:none; border:none; color:rgba(255,255,255,0.72); padding:10px 12px; border-radius:9px; font-size:14px; font-weight:500; text-align:left; }
       .nav-item:hover{ background:rgba(255,255,255,0.06); color:var(--white); }
       .nav-active{ background:var(--sky-blue); color:var(--white) !important; }
       .nav-logout{ margin-top:8px; color:rgba(255,255,255,0.55); }
+      .nav-signup{ margin-top:8px; background:rgba(255,255,255,0.12); color:var(--white); font-weight:700; }
       .sidebar-scrim{ display:none; }
 
       .app-main{ flex:1; min-width:0; display:flex; flex-direction:column; }
       .topbar{ display:none; }
       .storage-warning{ display:flex; align-items:center; justify-content:space-between; gap:10px; background:var(--amber-bg); color:var(--amber); font-size:12.5px; font-weight:600; padding:9px 18px; }
+      .guest-banner{ display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; background:var(--ice-blue); color:var(--deep-blue); font-size:12.5px; font-weight:600; padding:10px 18px; }
+      .guest-banner span{ display:flex; align-items:center; gap:7px; }
       .app-content{ flex:1; overflow-y:auto; }
 
       .view-pad{ padding:34px 40px 60px; max-width:1180px; }
       .view-head{ display:flex; align-items:flex-end; justify-content:space-between; margin-bottom:22px; gap:12px; flex-wrap:wrap; }
       .view-head h1{ font-size:25px; }
-      .view-sub{ color:var(--slate-500); font-size:13.5px; margin-top:3px; }
+      .view-sub{ color:var(--slate-500); font-size:13.5px; margin-top:3px; max-width:640px; }
 
       /* ---------- Stat cards ---------- */
-      .stat-grid{ display:grid; grid-template-columns:repeat(4,1fr); gap:14px; margin-bottom:26px; }
+      .stat-grid{ display:grid; grid-template-columns:repeat(4,1fr); gap:14px; margin-bottom:20px; }
       .stat-grid-3{ grid-template-columns:repeat(3,1fr); }
       .stat-card{ background:var(--white); border-radius:14px; padding:16px; display:flex; gap:12px; align-items:center; box-shadow:0 1px 2px rgba(11,61,102,0.06); border:1px solid var(--slate-300); }
       .stat-icon{ width:40px; height:40px; border-radius:10px; display:flex; align-items:center; justify-content:center; flex-shrink:0; }
@@ -1568,6 +1825,8 @@ function GlobalStyle() {
       .stat-label{ font-size:12px; color:var(--slate-500); margin-top:1px; }
       .stat-sub{ font-size:11px; color:var(--slate-500); margin-top:2px; }
 
+      .production-strip{ display:flex; align-items:center; gap:8px; background:var(--white); border:1px solid var(--slate-300); border-radius:12px; padding:10px 16px; font-size:12.5px; color:var(--deep-blue); font-weight:600; margin-bottom:20px; }
+
       /* ---------- Dashboard panels ---------- */
       .dash-grid{ display:grid; grid-template-columns:1.4fr 1fr; gap:16px; }
       .panel{ background:var(--white); border-radius:14px; padding:18px; border:1px solid var(--slate-300); }
@@ -1577,19 +1836,20 @@ function GlobalStyle() {
       .event-list{ list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:12px; }
       .event-list li{ display:flex; gap:10px; align-items:flex-start; }
       .event-dot{ width:9px; height:9px; border-radius:50%; margin-top:5px; flex-shrink:0; }
-      .dot-sky{ background:var(--sky-blue); } .dot-deep{ background:var(--deep-blue); }
+      .dot-sky{ background:var(--sky-blue); } .dot-deep{ background:var(--deep-blue); } .dot-amber{ background:var(--amber); }
       .event-title{ font-size:13.5px; font-weight:600; }
       .event-date{ font-size:12px; color:var(--slate-500); margin-top:1px; }
       .quick-actions{ display:flex; flex-direction:column; gap:8px; }
       .quick-btn{ display:flex; align-items:center; gap:8px; background:var(--ice-blue); border:none; border-radius:10px; padding:11px 13px; font-size:13.5px; font-weight:600; color:var(--deep-blue); }
       .quick-btn:hover{ background:var(--ice-blue-mid); }
+      .dash-health-alert{ display:flex; align-items:center; gap:8px; background:var(--amber-bg); color:var(--amber); font-weight:600; font-size:12.5px; padding:10px 12px; border-radius:10px; margin-bottom:14px; cursor:pointer; }
 
       /* ---------- Chips / filters ---------- */
-      .chip-filter{ display:flex; gap:8px; margin-bottom:18px; }
+      .chip-filter{ display:flex; gap:8px; margin-bottom:14px; flex-wrap:wrap; }
       .chip-filter-btn{ background:var(--white); border:1.5px solid var(--slate-300); border-radius:20px; padding:6px 14px; font-size:12.5px; font-weight:600; color:var(--slate-500); }
       .chip-active{ background:var(--deep-blue); border-color:var(--deep-blue); color:var(--white); }
 
-      /* ---------- Dog grid ---------- */
+      /* ---------- Animal grid ---------- */
       .dog-grid{ display:grid; grid-template-columns:repeat(auto-fill,minmax(220px,1fr)); gap:16px; }
       .dog-card{ background:var(--white); border-radius:14px; overflow:hidden; border:1px solid var(--slate-300); cursor:pointer; transition:box-shadow .15s, transform .15s; }
       .dog-card:hover{ box-shadow:0 8px 20px rgba(11,61,102,0.12); transform:translateY(-2px); }
@@ -1607,10 +1867,10 @@ function GlobalStyle() {
       .dog-reg{ font-size:11px; color:var(--slate-500); margin-top:5px; }
 
       /* ---------- Tables ---------- */
-      .table-wrap{ background:var(--white); border-radius:14px; border:1px solid var(--slate-300); overflow:hidden; }
+      .table-wrap{ background:var(--white); border-radius:14px; border:1px solid var(--slate-300); overflow-x:auto; }
       table{ width:100%; border-collapse:collapse; font-size:13.5px; }
-      thead th{ text-align:left; background:var(--slate-100); color:var(--slate-500); font-weight:600; font-size:11.5px; text-transform:uppercase; letter-spacing:.03em; padding:11px 16px; }
-      tbody td{ padding:12px 16px; border-top:1px solid var(--slate-100); }
+      thead th{ text-align:left; background:var(--slate-100); color:var(--slate-500); font-weight:600; font-size:11.5px; text-transform:uppercase; letter-spacing:.03em; padding:11px 16px; white-space:nowrap; }
+      tbody td{ padding:12px 16px; border-top:1px solid var(--slate-100); white-space:nowrap; }
       .row-clickable{ cursor:pointer; }
       .row-clickable:hover{ background:var(--ice-blue); }
       .cell-strong{ font-weight:600; }
@@ -1661,16 +1921,16 @@ function GlobalStyle() {
       .file-chip{ display:flex; align-items:center; gap:5px; background:var(--slate-100); border-radius:20px; padding:4px 9px; font-size:11.5px; color:var(--slate-700); }
       .chip-x{ background:none; border:none; color:var(--slate-500); display:flex; padding:1px; }
 
-      /* ---------- Mating / litter ---------- */
+      /* ---------- Mating / birth ---------- */
       .mating-list{ display:flex; flex-direction:column; gap:14px; }
       .mating-card{ background:var(--white); border-radius:14px; padding:16px 18px; border:1px solid var(--slate-300); }
       .mating-top{ display:flex; align-items:flex-start; justify-content:space-between; }
       .mating-pair{ font-family:'Sora'; font-weight:700; font-size:15px; }
       .cross{ color:var(--slate-500); font-weight:400; }
-      .mating-dates{ font-size:12px; color:var(--slate-500); margin-top:3px; display:flex; gap:8px; align-items:center; }
-      .mating-mid{ display:flex; align-items:center; gap:12px; margin:12px 0; }
+      .mating-dates{ font-size:12px; color:var(--slate-500); margin-top:3px; display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+      .mating-mid{ display:flex; align-items:center; gap:12px; margin:12px 0; flex-wrap:wrap; }
       .litter-summary{ background:var(--ice-blue); border-radius:10px; padding:11px 13px; cursor:pointer; }
-      .litter-summary-row{ display:flex; gap:16px; align-items:center; font-size:13px; color:var(--deep-blue); font-weight:600; }
+      .litter-summary-row{ display:flex; gap:16px; align-items:center; font-size:13px; color:var(--deep-blue); font-weight:600; flex-wrap:wrap; }
       .puppy-chip-row{ display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
       .puppy-chip{ font-size:11px; font-weight:600; padding:3px 9px; border-radius:20px; background:var(--white); color:var(--slate-700); }
       .puppy-available{ color:var(--green); } .puppy-reserved{ color:var(--amber); } .puppy-sold{ color:var(--slate-500); }
@@ -1704,7 +1964,7 @@ function GlobalStyle() {
       }
       @media (max-width: 760px){
         .app-shell{ display:block; }
-        .sidebar{ position:fixed; left:-260px; top:0; bottom:0; z-index:150; transition:left .2s; box-shadow:0 0 0 rgba(0,0,0,0); }
+        .sidebar{ position:fixed; left:-260px; top:0; bottom:0; z-index:150; transition:left .2s; }
         .sidebar-open{ left:0; box-shadow:10px 0 30px rgba(0,0,0,0.25); }
         .sidebar-scrim{ display:block; position:fixed; inset:0; background:rgba(0,0,0,0.35); z-index:140; }
         .topbar{ display:flex; align-items:center; gap:12px; padding:14px 16px; background:var(--white); border-bottom:1px solid var(--slate-300); position:sticky; top:0; z-index:10; }
@@ -1714,6 +1974,7 @@ function GlobalStyle() {
         .stat-grid, .stat-grid-3{ grid-template-columns:1fr 1fr; }
         .form-grid-2{ grid-template-columns:1fr; }
         .puppy-row{ grid-template-columns:1fr 1fr; }
+        .guest-banner{ flex-direction:column; align-items:flex-start; }
       }
     `}</style>
   );
