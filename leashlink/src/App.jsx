@@ -337,7 +337,7 @@ function AuthScreen({ onAuth, accounts, busy, forceEnter, onExploreGuest, guestC
     const passwordNorm = form.password.trim();
     if (mode === "register") {
       if (!form.kennelName.trim() || !emailNorm || passwordNorm.length < 4) {
-        setError("Fill in your farm/kennel name, email, and a password of at least 4 characters.");
+        setError("Fill in your farm, email, and a password of at least 4 characters.");
         return;
       }
       if (accounts.some((a) => a.email.trim().toLowerCase() === emailNorm)) {
@@ -395,7 +395,7 @@ function AuthScreen({ onAuth, accounts, busy, forceEnter, onExploreGuest, guestC
 
           {mode === "register" && (
             <>
-              <Field label="Kennel / farm name"><input value={form.kennelName} onChange={(e) => setForm({ ...form, kennelName: e.target.value })} placeholder="e.g. Rift Valley Smallholdings" /></Field>
+              <Field label="Farm name"><input value={form.kennelName} onChange={(e) => setForm({ ...form, kennelName: e.target.value })} placeholder="e.g. Rift Valley Smallholdings" /></Field>
               <div className="field">
                 <span className="field-label">What do you keep? (optional — helps tailor the app)</span>
                 <div className="species-tiles">

@@ -1,0 +1,1016 @@
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Ceccanni — Winery Operations</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<style>
+  :root{
+    --wine:#6B1F2A;
+    --wine-dark:#4A1620;
+    --wine-light:#8A3441;
+    --gold:#B08D57;
+    --gold-light:#D8C29A;
+    --cream:#FAF6EF;
+    --paper:#FFFFFF;
+    --ink:#2B2420;
+    --ink-soft:#6b6055;
+    --green:#3C4A34;
+    --border:#E7DFCD;
+    --danger:#A23B2E;
+    --ok:#3C6B4A;
+    --radius:10px;
+    --currency:"$";
+  }
+  *{box-sizing:border-box;}
+  html,body{margin:0;padding:0;}
+  body{
+    font-family:'Inter',sans-serif;
+    background:var(--cream);
+    color:var(--ink);
+    font-size:14px;
+    line-height:1.45;
+  }
+  h1,h2,h3,.display{
+    font-family:'Cormorant Garamond',serif;
+    font-weight:700;
+    letter-spacing:0.01em;
+  }
+  #app{display:flex;flex-direction:column;min-height:100vh;}
+
+  /* ---- Header ---- */
+  header.topbar{
+    background:linear-gradient(180deg,var(--wine) 0%, var(--wine-dark) 100%);
+    color:#f4ece0;
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    padding:14px 24px;
+    border-bottom:3px solid var(--gold);
+  }
+  .brand{display:flex;align-items:center;gap:14px;}
+  .seal{
+    width:42px;height:42px;border-radius:50%;
+    background:radial-gradient(circle at 35% 30%, var(--gold-light), var(--gold) 60%, #8a6c3e 100%);
+    display:flex;align-items:center;justify-content:center;
+    box-shadow:0 1px 3px rgba(0,0,0,0.4) inset, 0 2px 4px rgba(0,0,0,0.3);
+    flex-shrink:0;
+  }
+  .seal span{
+    font-family:'Cormorant Garamond',serif;
+    font-weight:700;
+    font-size:22px;
+    color:var(--wine-dark);
+  }
+  .brand-text .name{font-size:22px;line-height:1;color:#fbf3e6;}
+  .brand-text .tag{font-size:10.5px;letter-spacing:0.14em;text-transform:uppercase;color:var(--gold-light);margin-top:3px;}
+  .topbar-right{display:flex;align-items:center;gap:18px;font-size:12.5px;color:var(--gold-light);}
+  .topbar-right .today{border-left:1px solid rgba(255,255,255,0.25);padding-left:18px;}
+
+  /* ---- Layout ---- */
+  .layout{display:flex;flex:1;min-height:0;}
+  nav.sidebar{
+    width:212px;
+    background:#fffdf9;
+    border-right:1px solid var(--border);
+    padding:18px 10px;
+    flex-shrink:0;
+  }
+  nav.sidebar button{
+    width:100%;
+    text-align:left;
+    padding:10px 12px;
+    margin-bottom:4px;
+    background:transparent;
+    border:none;
+    border-radius:8px;
+    font-family:'Inter',sans-serif;
+    font-size:13.5px;
+    font-weight:500;
+    color:var(--ink-soft);
+    cursor:pointer;
+    display:flex;
+    align-items:center;
+    gap:10px;
+    transition:background .15s, color .15s;
+  }
+  nav.sidebar button .ic{width:18px;text-align:center;font-family:'Cormorant Garamond',serif;font-weight:700;color:var(--gold);}
+  nav.sidebar button:hover{background:#f3ead9;color:var(--ink);}
+  nav.sidebar button.active{background:var(--wine);color:#fbf3e6;}
+  nav.sidebar button.active .ic{color:var(--gold-light);}
+  nav.sidebar .divider{height:1px;background:var(--border);margin:10px 4px;}
+
+  main#content{flex:1;padding:26px 30px;overflow-y:auto;min-width:0;}
+
+  /* ---- Generic components ---- */
+  .view-header{display:flex;align-items:flex-end;justify-content:space-between;margin-bottom:18px;flex-wrap:wrap;gap:10px;}
+  .view-header h1{font-size:26px;margin:0;color:var(--wine-dark);}
+  .view-header .sub{font-size:12.5px;color:var(--ink-soft);margin-top:2px;}
+  .btn{
+    font-family:'Inter',sans-serif;
+    font-size:13px;
+    font-weight:600;
+    padding:9px 16px;
+    border-radius:7px;
+    border:1px solid transparent;
+    cursor:pointer;
+    display:inline-flex;
+    align-items:center;
+    gap:6px;
+  }
+  .btn-primary{background:var(--wine);color:#fbf3e6;}
+  .btn-primary:hover{background:var(--wine-dark);}
+  .btn-ghost{background:transparent;border:1px solid var(--border);color:var(--ink);}
+  .btn-ghost:hover{border-color:var(--gold);}
+  .btn-sm{padding:5px 10px;font-size:12px;border-radius:6px;}
+  .btn-danger{color:var(--danger);}
+  .btn-danger:hover{background:#f7e9e6;}
+
+  .toolbar{
+    background:var(--paper);
+    border:1px solid var(--border);
+    border-radius:var(--radius);
+    padding:12px 14px;
+    display:flex;
+    gap:10px;
+    align-items:center;
+    flex-wrap:wrap;
+    margin-bottom:14px;
+  }
+  .toolbar input[type=text],.toolbar input[type=date],.toolbar select{
+    font-family:'Inter',sans-serif;
+    font-size:13px;
+    padding:7px 10px;
+    border:1px solid var(--border);
+    border-radius:6px;
+    background:#fffefb;
+    color:var(--ink);
+  }
+  .toolbar .grow{flex:1;min-width:140px;}
+  .quickrange{display:flex;gap:4px;}
+  .quickrange button{
+    font-size:11.5px;padding:6px 9px;border-radius:6px;border:1px solid var(--border);
+    background:#fffefb;cursor:pointer;color:var(--ink-soft);
+  }
+  .quickrange button.on{background:var(--wine);color:#fbf3e6;border-color:var(--wine);}
+  .spacer{flex:1;}
+
+  table.data{
+    width:100%;
+    border-collapse:collapse;
+    background:var(--paper);
+    border:1px solid var(--border);
+    border-radius:var(--radius);
+    overflow:hidden;
+  }
+  table.data thead th{
+    text-align:left;
+    background:#f6efe1;
+    color:var(--wine-dark);
+    font-size:11.5px;
+    text-transform:uppercase;
+    letter-spacing:0.05em;
+    padding:10px 12px;
+    border-bottom:1px solid var(--border);
+    white-space:nowrap;
+  }
+  table.data tbody td{
+    padding:9px 12px;
+    border-bottom:1px solid #f1ead9;
+    font-size:13px;
+    vertical-align:top;
+  }
+  table.data tbody tr:hover{background:#fbf6ea;}
+  table.data tfoot td{
+    padding:10px 12px;
+    font-weight:700;
+    background:#f6efe1;
+    color:var(--wine-dark);
+    border-top:1px solid var(--border);
+  }
+  .num{text-align:right;font-variant-numeric:tabular-nums;}
+  .row-actions{display:flex;gap:6px;white-space:nowrap;}
+  .badge{display:inline-block;padding:2px 8px;border-radius:20px;font-size:11px;font-weight:600;}
+  .badge-low{background:#f7e2df;color:var(--danger);}
+  .badge-ok{background:#e4ede4;color:var(--ok);}
+  .badge-stage{background:#eee3f2;color:#5c3a73;}
+
+  .empty{
+    text-align:center;
+    padding:50px 20px;
+    color:var(--ink-soft);
+    background:var(--paper);
+    border:1px dashed var(--border);
+    border-radius:var(--radius);
+  }
+  .empty .display{font-size:20px;color:var(--wine-dark);margin-bottom:6px;}
+
+  /* KPI cards for dashboard */
+  .kpi-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:14px;margin-bottom:22px;}
+  .kpi{
+    background:var(--paper);
+    border:1px solid var(--border);
+    border-left:4px solid var(--gold);
+    border-radius:var(--radius);
+    padding:16px 18px;
+  }
+  .kpi .label{font-size:11px;text-transform:uppercase;letter-spacing:0.06em;color:var(--ink-soft);}
+  .kpi .value{font-family:'Cormorant Garamond',serif;font-size:28px;font-weight:700;color:var(--wine-dark);margin-top:4px;}
+  .kpi.alert{border-left-color:var(--danger);}
+  .kpi.alert .value{color:var(--danger);}
+
+  .dash-section{margin-top:26px;}
+  .dash-section h2{font-size:18px;color:var(--wine-dark);margin:0 0 10px 0;}
+
+  /* Modal */
+  .modal-backdrop{
+    position:fixed;inset:0;background:rgba(43,36,32,0.45);
+    display:flex;align-items:center;justify-content:center;z-index:50;
+    padding:20px;
+  }
+  .modal{
+    background:var(--paper);
+    border-radius:12px;
+    width:100%;max-width:520px;
+    max-height:88vh;overflow-y:auto;
+    box-shadow:0 20px 50px rgba(0,0,0,0.3);
+  }
+  .modal-head{
+    padding:16px 22px;border-bottom:1px solid var(--border);
+    display:flex;align-items:center;justify-content:space-between;
+    background:#fbf6ea;border-radius:12px 12px 0 0;
+  }
+  .modal-head h3{margin:0;font-size:19px;color:var(--wine-dark);}
+  .modal-close{background:none;border:none;font-size:20px;cursor:pointer;color:var(--ink-soft);}
+  .modal-body{padding:18px 22px;}
+  .field{margin-bottom:14px;}
+  .field label{display:block;font-size:12px;font-weight:600;color:var(--ink-soft);margin-bottom:5px;text-transform:uppercase;letter-spacing:0.04em;}
+  .field input,.field select,.field textarea{
+    width:100%;padding:9px 10px;border:1px solid var(--border);border-radius:7px;
+    font-family:'Inter',sans-serif;font-size:13.5px;background:#fffefb;color:var(--ink);
+  }
+  .field textarea{resize:vertical;min-height:56px;}
+  .field-row{display:flex;gap:12px;}
+  .field-row .field{flex:1;}
+  .modal-foot{padding:14px 22px 20px;display:flex;justify-content:flex-end;gap:10px;}
+
+  .confirm-box{max-width:380px;}
+  .confirm-box .modal-body{font-size:14px;}
+
+  .toast{
+    position:fixed;bottom:22px;right:22px;
+    background:var(--wine-dark);color:#fbf3e6;
+    padding:12px 18px;border-radius:8px;font-size:13px;
+    box-shadow:0 6px 20px rgba(0,0,0,0.25);z-index:80;
+    display:none;
+  }
+
+  .hint{font-size:11.5px;color:var(--ink-soft);margin-top:8px;}
+
+  /* Login screen */
+  .login-screen{
+    min-height:100vh;width:100%;
+    display:flex;align-items:center;justify-content:center;
+    background:radial-gradient(circle at 50% 0%, #7a2733 0%, var(--wine-dark) 55%, #33101a 100%);
+    padding:20px;
+  }
+  .login-card{
+    background:var(--cream);
+    border-radius:14px;
+    padding:34px 32px 28px;
+    width:100%;max-width:360px;
+    box-shadow:0 24px 60px rgba(0,0,0,0.35);
+    border-top:4px solid var(--gold);
+  }
+  .login-error{
+    background:#f7e2df;color:var(--danger);
+    font-size:12.5px;padding:8px 10px;border-radius:6px;margin-bottom:10px;
+  }
+
+  /* Print area */
+  #print-area{display:none;}
+  @media print{
+    header.topbar, nav.sidebar, .view-header, .toolbar, .no-print{display:none !important;}
+    main#content{display:none !important;}
+    #print-area{
+      display:block !important;
+      padding:20px;
+      font-family:'Inter',sans-serif;
+      color:#111;
+    }
+    #print-area .p-head{
+      display:flex;justify-content:space-between;align-items:flex-end;
+      border-bottom:2px solid #6B1F2A;padding-bottom:10px;margin-bottom:16px;
+    }
+    #print-area .p-brand{font-family:'Cormorant Garamond',serif;font-size:24px;font-weight:700;color:#6B1F2A;}
+    #print-area .p-meta{font-size:12px;color:#555;text-align:right;}
+    #print-area h2{font-family:'Cormorant Garamond',serif;font-size:19px;margin:0 0 2px 0;color:#4A1620;}
+    #print-area table{width:100%;border-collapse:collapse;font-size:12px;margin-top:10px;}
+    #print-area th{text-align:left;background:#f0e8d8;padding:6px 8px;border:1px solid #ccc;text-transform:uppercase;font-size:10px;letter-spacing:.04em;}
+    #print-area td{padding:6px 8px;border:1px solid #ddd;}
+    #print-area tfoot td{font-weight:700;background:#f6efe1;}
+    #print-area .p-foot{margin-top:24px;font-size:10.5px;color:#777;text-align:center;}
+    .num{text-align:right;}
+  }
+</style>
+</head>
+<body>
+<div id="login-screen" class="login-screen" style="display:none;">
+  <div class="login-card">
+    <div class="seal" style="width:52px;height:52px;margin:0 auto 14px;"><span style="font-size:26px;">C</span></div>
+    <h1 class="display" style="text-align:center;color:var(--wine-dark);margin:0 0 2px;">Ceccanni</h1>
+    <div style="text-align:center;font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:var(--ink-soft);margin-bottom:22px;">Estate &amp; Cellar Operations</div>
+    <form id="loginForm" onsubmit="handleLogin(event)">
+      <div class="field">
+        <label>Email</label>
+        <input type="email" id="loginEmail" required autocomplete="username">
+      </div>
+      <div class="field">
+        <label>Password</label>
+        <input type="password" id="loginPassword" required autocomplete="current-password">
+      </div>
+      <div id="loginError" class="login-error" style="display:none;"></div>
+      <button type="submit" class="btn btn-primary" style="width:100%;justify-content:center;margin-top:6px;" id="loginBtn">Sign In</button>
+    </form>
+    <div class="hint" style="text-align:center;margin-top:16px;">Access is by invitation only. Contact the estate administrator for a login.</div>
+  </div>
+</div>
+
+<div id="app" style="display:none;">
+  <header class="topbar">
+    <div class="brand">
+      <div class="seal"><span>C</span></div>
+      <div class="brand-text">
+        <div class="name display">Ceccanni</div>
+        <div class="tag">Estate &amp; Cellar Operations</div>
+      </div>
+    </div>
+    <div class="topbar-right">
+      <div id="clockDate"></div>
+      <div class="today" id="dataScope">Synced records</div>
+      <button class="btn btn-ghost btn-sm" onclick="handleLogout()" style="color:#fbf3e6;border-color:rgba(255,255,255,0.35);">Sign Out</button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <nav class="sidebar" id="sidebar"></nav>
+    <main id="content"></main>
+  </div>
+</div>
+
+<div id="modal-root"></div>
+<div class="toast" id="toast"></div>
+
+<div id="print-area"></div>
+
+<script>
+/* =========================================================
+   CECCANNI ERP — inspired by Vintrace-style module layout
+   Single-file app. Data persists via window.storage (personal).
+   ========================================================= */
+
+const CURRENCY = "$"; // change to your local symbol if needed
+
+/* ---------------- Entity configuration ---------------- */
+const ENTITIES = {
+  sales: {
+    label: "Sales", plural: "Sales Log", icon: "S",
+    dateField: "date",
+    fields: [
+      { key:"date", label:"Date", type:"date", required:true },
+      { key:"product", label:"Product / Wine", type:"text", required:true },
+      { key:"quantity", label:"Quantity", type:"number", step:"1", required:true },
+      { key:"unit", label:"Unit", type:"select", options:["Bottles","Cases","Litres","Other"], default:"Bottles" },
+      { key:"unitPrice", label:`Unit Price (${CURRENCY})`, type:"number", step:"0.01", required:true },
+      { key:"customer", label:"Customer / Channel", type:"text" },
+      { key:"paymentMethod", label:"Payment Method", type:"select", options:["Cash","Card","Bank Transfer","On Account"] },
+      { key:"notes", label:"Notes", type:"textarea" }
+    ],
+    categoryField: "unit",
+    computed: [
+      { key:"total", label:`Total (${CURRENCY})`, summable:true, calc:r => (Number(r.quantity)||0) * (Number(r.unitPrice)||0) }
+    ]
+  },
+  expenses: {
+    label: "Expenses", plural: "Expenses Log", icon: "E",
+    dateField: "date",
+    fields: [
+      { key:"date", label:"Date", type:"date", required:true },
+      { key:"category", label:"Category", type:"select", required:true,
+        options:["Vineyard","Cellar / Production","Packaging","Utilities","Wages","Marketing","Admin","Equipment","Other"] },
+      { key:"vendor", label:"Payee / Supplier", type:"text" },
+      { key:"amount", label:`Amount (${CURRENCY})`, type:"number", step:"0.01", required:true, summable:true },
+      { key:"paymentMethod", label:"Payment Method", type:"select", options:["Cash","Card","Bank Transfer","Cheque"] },
+      { key:"notes", label:"Notes", type:"textarea" }
+    ],
+    categoryField: "category"
+  },
+  suppliers: {
+    label: "Suppliers", plural: "Supplier List", icon: "P",
+    fields: [
+      { key:"name", label:"Supplier Name", type:"text", required:true },
+      { key:"category", label:"Category", type:"select",
+        options:["Grapes & Fruit","Packaging & Bottling","Equipment","Chemicals & Additives","Barrels & Oak","Services","Other"] },
+      { key:"contactName", label:"Contact Person", type:"text" },
+      { key:"phone", label:"Phone", type:"text" },
+      { key:"email", label:"Email", type:"text" },
+      { key:"address", label:"Address", type:"textarea" },
+      { key:"notes", label:"Notes", type:"textarea" }
+    ],
+    categoryField: "category"
+  },
+  assets: {
+    label: "Asset Register", plural: "Asset Register", icon: "A",
+    dateField: "purchaseDate",
+    fields: [
+      { key:"name", label:"Asset Name", type:"text", required:true },
+      { key:"category", label:"Category", type:"select",
+        options:["Vineyard Equipment","Cellar / Winery Equipment","Vehicles","Buildings & Land","Office Equipment","IT Equipment","Other"] },
+      { key:"purchaseDate", label:"Purchase Date", type:"date", required:true },
+      { key:"cost", label:`Purchase Cost (${CURRENCY})`, type:"number", step:"0.01", required:true, summable:true },
+      { key:"usefulLifeYears", label:"Useful Life (yrs)", type:"number", step:"1", default:10 },
+      { key:"location", label:"Location", type:"text" },
+      { key:"status", label:"Status", type:"select", options:["In Use","In Storage","Under Repair","Disposed"], default:"In Use" },
+      { key:"notes", label:"Notes", type:"textarea" }
+    ],
+    categoryField: "category",
+    computed: [
+      { key:"currentValue", label:`Est. Current Value (${CURRENCY})`, summable:true, calc: r => {
+          const cost = Number(r.cost)||0;
+          const life = Number(r.usefulLifeYears)||10;
+          if(!r.purchaseDate) return cost;
+          const years = (Date.now() - new Date(r.purchaseDate).getTime()) / (365.25*24*3600*1000);
+          const remaining = cost - (cost/life)*Math.max(0,years);
+          return Math.max(0, Math.round(remaining*100)/100);
+        }
+      }
+    ]
+  },
+  inventory: {
+    label: "Inventory", plural: "Inventory Log", icon: "I",
+    fields: [
+      { key:"item", label:"Item", type:"text", required:true },
+      { key:"category", label:"Category", type:"select",
+        options:["Finished Wine","Bulk / Tank Wine","Grapes","Packaging & Dry Goods","Chemicals & Additives","Other"] },
+      { key:"quantity", label:"Quantity", type:"number", step:"1", required:true, summable:true },
+      { key:"unit", label:"Unit", type:"select", options:["Bottles","Cases","Litres","Kg","Units"] },
+      { key:"location", label:"Location", type:"text" },
+      { key:"reorderLevel", label:"Reorder Level", type:"number", step:"1", default:0 },
+      { key:"notes", label:"Notes", type:"textarea" }
+    ],
+    categoryField: "category",
+    computed: [
+      { key:"stockStatus", label:"Status", calc: r => (Number(r.quantity)||0) <= (Number(r.reorderLevel)||0) ? "Low Stock" : "OK" }
+    ]
+  },
+  batches: {
+    label: "Batches", plural: "Batch Tracking", icon: "B",
+    dateField: "startDate",
+    fields: [
+      { key:"batchCode", label:"Batch Code", type:"text", required:true },
+      { key:"vintage", label:"Vintage Year", type:"number", step:"1", required:true },
+      { key:"varietal", label:"Varietal", type:"text", required:true },
+      { key:"vessel", label:"Tank / Vessel", type:"text" },
+      { key:"volumeL", label:"Volume (L)", type:"number", step:"1", summable:true },
+      { key:"stage", label:"Stage", type:"select", required:true, default:"Harvest",
+        options:["Harvest","Crush / Destem","Fermentation","Pressing","Malolactic","Aging","Blending","Fining / Filtration","Bottled","Sold"] },
+      { key:"startDate", label:"Start Date", type:"date" },
+      { key:"notes", label:"Notes", type:"textarea" }
+    ],
+    categoryField: "stage"
+  }
+};
+
+const NAV_ORDER = ["dashboard","sales","expenses","suppliers","assets","inventory","batches"];
+const NAV_LABELS = {dashboard:"Dashboard", sales:"Sales", expenses:"Expenses", suppliers:"Suppliers", assets:"Asset Register", inventory:"Inventory", batches:"Batches"};
+const NAV_ICONS = {dashboard:"◆", sales:"S", expenses:"E", suppliers:"P", assets:"A", inventory:"I", batches:"B"};
+
+/* ---------------- State ---------------- */
+let STATE = { sales:[], expenses:[], suppliers:[], assets:[], inventory:[], batches:[] };
+let currentView = "dashboard";
+let filters = {}; // per-entity filter state
+NAV_ORDER.forEach(k=>{ if(k!=="dashboard") filters[k] = { search:"", category:"", from:"", to:"", preset:"all" }; });
+
+/* ---- Supabase config ----
+   Replace these two values with your own project's URL and anon/public key.
+   Find them in Supabase: Project Settings → API. */
+const SUPABASE_URL = "https://jweexbogvfpbawjeujxn.supabase.co/rest/v1/";
+const SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imp3ZWV4Ym9ndmZwYmF3amV1anhuIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODc3NjM5MTMsImV4cCI6MjEwMzMzOTkxM30.2TFrmO9oyGs1w-GxO4u-C5P9wbzYVqsfLpuswgcGAhA";
+
+let supabaseClient = null;
+try{
+  supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+}catch(e){
+  console.error("Supabase client failed to initialize", e);
+}
+
+const STATE_ROW_ID = 1; // single shared record holding the whole app's data
+
+async function loadState(){
+  if(!supabaseClient) return;
+  try{
+    const { data, error } = await supabaseClient
+      .from("erp_state")
+      .select("state")
+      .eq("id", STATE_ROW_ID)
+      .maybeSingle();
+    if(error) throw error;
+    if(data && data.state){
+      STATE = Object.assign(STATE, data.state);
+    } else {
+      // first run: create the row
+      await supabaseClient.from("erp_state").insert({ id: STATE_ROW_ID, state: STATE });
+    }
+  }catch(e){
+    console.error("Load failed", e);
+    showToast("Could not load saved data — check your Supabase connection.");
+  }
+}
+
+async function saveState(){
+  if(!supabaseClient) return;
+  try{
+    const { error } = await supabaseClient
+      .from("erp_state")
+      .upsert({ id: STATE_ROW_ID, state: STATE, updated_at: new Date().toISOString() });
+    if(error) throw error;
+  }catch(e){
+    console.error("Save failed", e);
+    showToast("Could not save — changes may not persist.");
+  }
+}
+
+/* ---------------- Helpers ---------------- */
+function uid(){ return Date.now().toString(36) + Math.random().toString(36).slice(2,7); }
+function fmtMoney(n){ return CURRENCY + (Number(n)||0).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2}); }
+function fmtNum(n){ return (Number(n)||0).toLocaleString(); }
+function fmtDate(d){ if(!d) return "—"; const dt = new Date(d+"T00:00:00"); if(isNaN(dt)) return d; return dt.toLocaleDateString(undefined,{year:"numeric",month:"short",day:"numeric"}); }
+function monthLabel(d){ const dt = new Date(d+"T00:00:00"); return dt.toLocaleDateString(undefined,{year:"numeric",month:"long"}); }
+function todayISO(){ return new Date().toISOString().slice(0,10); }
+function showToast(msg){
+  const t = document.getElementById("toast");
+  t.textContent = msg; t.style.display = "block";
+  clearTimeout(showToast._h);
+  showToast._h = setTimeout(()=>{ t.style.display="none"; }, 2600);
+}
+
+function computedValue(entityKey, record, compKey){
+  const conf = ENTITIES[entityKey].computed.find(c=>c.key===compKey);
+  return conf.calc(record);
+}
+
+/* ---------------- Nav / Sidebar ---------------- */
+function renderSidebar(){
+  const nav = document.getElementById("sidebar");
+  nav.innerHTML = "";
+  NAV_ORDER.forEach((key,i)=>{
+    if(key==="sales"){ const d=document.createElement("div"); d.className="divider"; nav.appendChild(d); }
+    const btn = document.createElement("button");
+    btn.className = key===currentView ? "active":"";
+    btn.innerHTML = `<span class="ic">${NAV_ICONS[key]}</span> ${NAV_LABELS[key]}`;
+    btn.onclick = ()=>{ currentView = key; renderAll(); };
+    nav.appendChild(btn);
+  });
+}
+
+function renderAll(){
+  renderSidebar();
+  const content = document.getElementById("content");
+  content.innerHTML = "";
+  if(currentView === "dashboard"){ renderDashboard(content); }
+  else { renderEntityView(currentView, content); }
+}
+
+/* ---------------- Dashboard ---------------- */
+function renderDashboard(root){
+  const now = new Date();
+  const ym = now.toISOString().slice(0,7);
+  const salesThisMonth = STATE.sales.filter(r=>r.date && r.date.slice(0,7)===ym);
+  const expThisMonth = STATE.expenses.filter(r=>r.date && r.date.slice(0,7)===ym);
+  const salesTotal = salesThisMonth.reduce((s,r)=>s+computedValue("sales",r,"total"),0);
+  const expTotal = expThisMonth.reduce((s,r)=>s+(Number(r.amount)||0),0);
+  const net = salesTotal - expTotal;
+  const lowStock = STATE.inventory.filter(r=> (Number(r.quantity)||0) <= (Number(r.reorderLevel)||0));
+  const activeBatches = STATE.batches.filter(r=> !["Bottled","Sold"].includes(r.stage));
+  const assetsValue = STATE.assets.reduce((s,r)=>s+computedValue("assets",r,"currentValue"),0);
+
+  root.innerHTML = `
+    <div class="view-header">
+      <div>
+        <h1>Dashboard</h1>
+        <div class="sub">Overview for ${monthLabel(todayISO())}</div>
+      </div>
+    </div>
+    <div class="kpi-grid">
+      <div class="kpi"><div class="label">Sales this month</div><div class="value">${fmtMoney(salesTotal)}</div></div>
+      <div class="kpi"><div class="label">Expenses this month</div><div class="value">${fmtMoney(expTotal)}</div></div>
+      <div class="kpi ${net<0?'alert':''}"><div class="label">Net this month</div><div class="value">${fmtMoney(net)}</div></div>
+      <div class="kpi ${lowStock.length?'alert':''}"><div class="label">Low stock items</div><div class="value">${lowStock.length}</div></div>
+      <div class="kpi"><div class="label">Active batches</div><div class="value">${activeBatches.length}</div></div>
+      <div class="kpi"><div class="label">Asset register value</div><div class="value">${fmtMoney(assetsValue)}</div></div>
+    </div>
+
+    <div class="dash-section">
+      <h2>Low Stock Alerts</h2>
+      ${lowStock.length ? renderMiniTable(lowStock.map(r=>({item:r.item, category:r.category, quantity:`${r.quantity} ${r.unit||''}`, reorder:r.reorderLevel})), ["item","category","quantity","reorder"], ["Item","Category","On Hand","Reorder At"])
+        : `<div class="empty">Nothing below reorder level right now.</div>`}
+    </div>
+
+    <div class="dash-section">
+      <h2>Batches in Production</h2>
+      ${activeBatches.length ? renderMiniTable(activeBatches.map(r=>({batchCode:r.batchCode, varietal:r.varietal, vessel:r.vessel, stage:r.stage})), ["batchCode","varietal","vessel","stage"], ["Batch","Varietal","Vessel","Stage"])
+        : `<div class="empty">No batches currently in production. Add one from the Batches tab.</div>`}
+    </div>
+  `;
+}
+
+function renderMiniTable(rows, keys, headers){
+  let h = `<table class="data"><thead><tr>${headers.map(h=>`<th>${h}</th>`).join("")}</tr></thead><tbody>`;
+  rows.forEach(r=>{
+    h += `<tr>${keys.map(k=>`<td>${r[k]!==undefined && r[k]!=="" ? r[k] : "—"}</td>`).join("")}</tr>`;
+  });
+  h += `</tbody></table>`;
+  return h;
+}
+
+/* ---------------- Generic Entity View ---------------- */
+function getFilteredRecords(key){
+  const conf = ENTITIES[key];
+  const f = filters[key];
+  let rows = STATE[key].slice();
+
+  if(f.search){
+    const q = f.search.toLowerCase();
+    rows = rows.filter(r => conf.fields.some(fl => (String(r[fl.key]||"").toLowerCase().includes(q))));
+  }
+  if(f.category && conf.categoryField){
+    rows = rows.filter(r => r[conf.categoryField] === f.category);
+  }
+  if(conf.dateField && (f.from || f.to)){
+    rows = rows.filter(r=>{
+      const d = r[conf.dateField];
+      if(!d) return false;
+      if(f.from && d < f.from) return false;
+      if(f.to && d > f.to) return false;
+      return true;
+    });
+  }
+  // sort by date desc if present, else by first field
+  if(conf.dateField){
+    rows.sort((a,b)=> (b[conf.dateField]||"").localeCompare(a[conf.dateField]||""));
+  }
+  return rows;
+}
+
+function applyPreset(key, preset){
+  const f = filters[key];
+  f.preset = preset;
+  const now = new Date();
+  const iso = d => d.toISOString().slice(0,10);
+  if(preset==="today"){ f.from = f.to = todayISO(); }
+  else if(preset==="week"){
+    const start = new Date(now); start.setDate(now.getDate()-now.getDay());
+    f.from = iso(start); f.to = todayISO();
+  } else if(preset==="month"){
+    const start = new Date(now.getFullYear(), now.getMonth(), 1);
+    f.from = iso(start); f.to = todayISO();
+  } else if(preset==="year"){
+    const start = new Date(now.getFullYear(),0,1);
+    f.from = iso(start); f.to = todayISO();
+  } else { f.from = ""; f.to = ""; }
+  renderAll();
+}
+
+function renderEntityView(key, root){
+  const conf = ENTITIES[key];
+  const f = filters[key];
+  const rows = getFilteredRecords(key);
+
+  const hasCategory = !!conf.categoryField;
+  const catField = hasCategory ? conf.fields.find(fl=>fl.key===conf.categoryField) : null;
+  const catOptions = hasCategory && catField.options ? catField.options : (hasCategory ? Array.from(new Set(STATE[key].map(r=>r[conf.categoryField]).filter(Boolean))) : []);
+
+  let html = `
+    <div class="view-header">
+      <div>
+        <h1>${conf.plural}</h1>
+        <div class="sub">${rows.length} record${rows.length===1?"":"s"} shown</div>
+      </div>
+      <div>
+        <button class="btn btn-primary" onclick="openForm('${key}')">+ Add ${conf.label.replace(/s$/,'').replace('Asset Register','Asset').replace('Log','').trim() || conf.label}</button>
+      </div>
+    </div>
+
+    <div class="toolbar">
+      <input type="text" class="grow" placeholder="Search ${conf.plural.toLowerCase()}..." value="${escapeAttr(f.search)}"
+        oninput="filters['${key}'].search=this.value; renderAll();">
+      ${hasCategory ? `
+        <select onchange="filters['${key}'].category=this.value; renderAll();">
+          <option value="">All categories</option>
+          ${catOptions.map(o=>`<option value="${escapeAttr(o)}" ${f.category===o?"selected":""}>${o}</option>`).join("")}
+        </select>` : ""}
+      ${conf.dateField ? `
+        <div class="quickrange">
+          <button class="${f.preset==='today'?'on':''}" onclick="applyPreset('${key}','today')">Today</button>
+          <button class="${f.preset==='week'?'on':''}" onclick="applyPreset('${key}','week')">This Week</button>
+          <button class="${f.preset==='month'?'on':''}" onclick="applyPreset('${key}','month')">This Month</button>
+          <button class="${f.preset==='year'?'on':''}" onclick="applyPreset('${key}','year')">This Year</button>
+          <button class="${f.preset==='all'?'on':''}" onclick="applyPreset('${key}','all')">All</button>
+        </div>
+        <input type="date" value="${f.from||''}" onchange="filters['${key}'].from=this.value; filters['${key}'].preset='custom'; renderAll();">
+        <span style="color:var(--ink-soft);font-size:12px;">to</span>
+        <input type="date" value="${f.to||''}" onchange="filters['${key}'].to=this.value; filters['${key}'].preset='custom'; renderAll();">
+      ` : ""}
+      <div class="spacer"></div>
+      <button class="btn btn-ghost btn-sm" onclick="printEntity('${key}')">🖶 Print</button>
+      <button class="btn btn-ghost btn-sm" onclick="exportCSV('${key}')">⇩ CSV</button>
+    </div>
+  `;
+
+  if(rows.length===0){
+    html += `<div class="empty"><div class="display">No records yet</div>
+      <div>Add your first entry to start tracking ${conf.plural.toLowerCase()}.</div>
+      <div style="margin-top:14px;"><button class="btn btn-primary" onclick="openForm('${key}')">+ Add ${conf.label}</button></div>
+    </div>`;
+  } else {
+    html += buildTable(key, rows, true);
+  }
+
+  root.innerHTML = html;
+}
+
+function buildTable(key, rows, withActions){
+  const conf = ENTITIES[key];
+  const cols = conf.fields.filter(f=>f.type!=="textarea").concat(conf.computed||[]);
+  const notesField = conf.fields.find(f=>f.type==="textarea");
+
+  let h = `<table class="data"><thead><tr>`;
+  cols.forEach(c=> h += `<th class="${isNumericField(c)?'num':''}">${c.label}</th>`);
+  if(withActions) h += `<th></th>`;
+  h += `</tr></thead><tbody>`;
+
+  rows.forEach(r=>{
+    h += `<tr>`;
+    cols.forEach(c=>{
+      let val;
+      if(c.calc){ val = c.calc(r); }
+      else { val = r[c.key]; }
+      let display = val===undefined||val===null||val==="" ? "—" : val;
+      if(c.type==="date") display = fmtDate(val);
+      if(c.summable) display = fmtMoney(val);
+      if(c.key==="stockStatus"){
+        display = `<span class="badge ${val==='Low Stock'?'badge-low':'badge-ok'}">${val}</span>`;
+      }
+      if(c.key==="stage"){
+        display = `<span class="badge badge-stage">${val}</span>`;
+      }
+      h += `<td class="${isNumericField(c)?'num':''}">${display}</td>`;
+    });
+    if(withActions){
+      h += `<td class="row-actions">
+        <button class="btn btn-ghost btn-sm" onclick="openForm('${key}','${r.id}')">Edit</button>
+        <button class="btn btn-ghost btn-sm btn-danger" onclick="confirmDelete('${key}','${r.id}')">Delete</button>
+      </td>`;
+    }
+    h += `</tr>`;
+  });
+
+  // totals footer
+  const summable = cols.filter(c=>c.summable);
+  if(summable.length){
+    h += `<tfoot><tr>`;
+    cols.forEach((c,i)=>{
+      if(i===0){ h += `<td>Totals</td>`; return; }
+      if(c.summable){
+        const sum = rows.reduce((s,r)=> s + (c.calc ? c.calc(r) : (Number(r[c.key])||0)), 0);
+        h += `<td class="num">${fmtMoney(sum)}</td>`;
+      } else { h += `<td></td>`; }
+    });
+    if(withActions) h += `<td></td>`;
+    h += `</tr></tfoot>`;
+  }
+  h += `</tbody></table>`;
+  return h;
+}
+
+function isNumericField(c){
+  return c.type==="number" || c.summable;
+}
+
+function escapeAttr(s){
+  return String(s===undefined||s===null?"":s).replace(/"/g,"&quot;");
+}
+
+/* ---------------- Forms / Modal ---------------- */
+function openForm(key, id){
+  const conf = ENTITIES[key];
+  const record = id ? STATE[key].find(r=>r.id===id) : null;
+  const isEdit = !!record;
+
+  let fieldsHtml = "";
+  conf.fields.forEach(f=>{
+    const val = record ? (record[f.key] ?? "") : (f.default ?? "");
+    fieldsHtml += `<div class="field"><label>${f.label}${f.required?' *':''}</label>`;
+    if(f.type==="select"){
+      fieldsHtml += `<select id="fld_${f.key}">`;
+      fieldsHtml += `<option value="">—</option>`;
+      f.options.forEach(o=> fieldsHtml += `<option value="${o}" ${val===o?"selected":""}>${o}</option>`);
+      fieldsHtml += `</select>`;
+    } else if(f.type==="textarea"){
+      fieldsHtml += `<textarea id="fld_${f.key}">${val}</textarea>`;
+    } else {
+      fieldsHtml += `<input type="${f.type}" id="fld_${f.key}" step="${f.step||''}" value="${escapeAttr(val)}">`;
+    }
+    fieldsHtml += `</div>`;
+  });
+
+  const modalRoot = document.getElementById("modal-root");
+  modalRoot.innerHTML = `
+    <div class="modal-backdrop" onclick="if(event.target===this) closeModal();">
+      <div class="modal">
+        <div class="modal-head">
+          <h3>${isEdit?"Edit":"Add"} ${conf.label.replace(/s$/,'').replace('Asset Register','Asset').replace('Log','').trim() || conf.label}</h3>
+          <button class="modal-close" onclick="closeModal()">×</button>
+        </div>
+        <div class="modal-body">${fieldsHtml}</div>
+        <div class="modal-foot">
+          <button class="btn btn-ghost" onclick="closeModal()">Cancel</button>
+          <button class="btn btn-primary" onclick="saveForm('${key}','${id||''}')">${isEdit?"Save Changes":"Add Record"}</button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function saveForm(key, id){
+  const conf = ENTITIES[key];
+  const data = {};
+  let missing = [];
+  conf.fields.forEach(f=>{
+    const el = document.getElementById("fld_"+f.key);
+    const v = el.value;
+    if(f.required && !v){ missing.push(f.label); }
+    data[f.key] = v;
+  });
+  if(missing.length){
+    showToast("Please fill in: " + missing.join(", "));
+    return;
+  }
+  if(id){
+    const idx = STATE[key].findIndex(r=>r.id===id);
+    STATE[key][idx] = Object.assign({}, STATE[key][idx], data);
+  } else {
+    data.id = uid();
+    STATE[key].push(data);
+  }
+  saveState();
+  closeModal();
+  renderAll();
+  showToast(id ? "Record updated." : "Record added.");
+}
+
+function closeModal(){
+  document.getElementById("modal-root").innerHTML = "";
+}
+
+function confirmDelete(key, id){
+  const modalRoot = document.getElementById("modal-root");
+  modalRoot.innerHTML = `
+    <div class="modal-backdrop" onclick="if(event.target===this) closeModal();">
+      <div class="modal confirm-box">
+        <div class="modal-head"><h3>Delete record?</h3><button class="modal-close" onclick="closeModal()">×</button></div>
+        <div class="modal-body">This can't be undone. Are you sure you want to delete this record?</div>
+        <div class="modal-foot">
+          <button class="btn btn-ghost" onclick="closeModal()">Cancel</button>
+          <button class="btn btn-primary" style="background:var(--danger)" onclick="doDelete('${key}','${id}')">Delete</button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+function doDelete(key,id){
+  STATE[key] = STATE[key].filter(r=>r.id!==id);
+  saveState();
+  closeModal();
+  renderAll();
+  showToast("Record deleted.");
+}
+
+/* ---------------- Print ---------------- */
+function printEntity(key){
+  const conf = ENTITIES[key];
+  const f = filters[key];
+  const rows = getFilteredRecords(key);
+
+  let title = conf.plural;
+  let subtitle = "";
+  if(conf.dateField){
+    if(f.from && f.to && f.from===f.to){ title = `Daily ${conf.label} Log`; subtitle = fmtDate(f.from); }
+    else if(f.preset==="month"){ title = `Monthly ${conf.label} Log`; subtitle = monthLabel(f.from||todayISO()); }
+    else if(f.from || f.to){ title = `${conf.label} Report`; subtitle = `${f.from?fmtDate(f.from):"start"} — ${f.to?fmtDate(f.to):"today"}`; }
+    else { title = `${conf.label} — Full History`; }
+  } else if(f.category){
+    subtitle = f.category;
+  }
+
+  const tableHtml = buildTable(key, rows, false);
+  const printArea = document.getElementById("print-area");
+  printArea.innerHTML = `
+    <div class="p-head">
+      <div class="p-brand">Ceccanni</div>
+      <div class="p-meta">Printed ${fmtDate(todayISO())}<br>${rows.length} record${rows.length===1?'':'s'}</div>
+    </div>
+    <h2>${title}</h2>
+    <div style="color:#666;font-size:12px;margin-bottom:4px;">${subtitle}</div>
+    ${tableHtml}
+    <div class="p-foot">Ceccanni Estate &amp; Cellar Operations — Internal Record</div>
+  `;
+  window.print();
+}
+
+/* ---------------- CSV Export ---------------- */
+function exportCSV(key){
+  const conf = ENTITIES[key];
+  const rows = getFilteredRecords(key);
+  const cols = conf.fields.filter(f=>true).concat(conf.computed||[]);
+  const header = cols.map(c=>c.label).join(",");
+  const lines = rows.map(r=> cols.map(c=>{
+    let v = c.calc ? c.calc(r) : r[c.key];
+    v = (v===undefined||v===null)?"":String(v).replace(/"/g,'""');
+    return `"${v}"`;
+  }).join(","));
+  const csv = [header, ...lines].join("\n");
+  const blob = new Blob([csv], {type:"text/csv"});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = `ceccanni-${key}-${todayISO()}.csv`;
+  document.body.appendChild(a); a.click(); document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+/* ---------------- Auth ---------------- */
+function showLogin(){
+  document.getElementById("login-screen").style.display = "flex";
+  document.getElementById("app").style.display = "none";
+}
+
+async function enterApp(){
+  document.getElementById("login-screen").style.display = "none";
+  document.getElementById("app").style.display = "flex";
+  await loadState();
+  renderAll();
+}
+
+async function handleLogin(e){
+  e.preventDefault();
+  const email = document.getElementById("loginEmail").value.trim();
+  const password = document.getElementById("loginPassword").value;
+  const errBox = document.getElementById("loginError");
+  const btn = document.getElementById("loginBtn");
+  errBox.style.display = "none";
+  btn.disabled = true; btn.textContent = "Signing in…";
+
+  const { error } = await supabaseClient.auth.signInWithPassword({ email, password });
+
+  btn.disabled = false; btn.textContent = "Sign In";
+  if(error){
+    errBox.textContent = "Incorrect email or password.";
+    errBox.style.display = "block";
+    return;
+  }
+  await enterApp();
+}
+
+async function handleLogout(){
+  await supabaseClient.auth.signOut();
+}
+
+/* ---------------- Init ---------------- */
+function updateClock(){
+  document.getElementById("clockDate").textContent = new Date().toLocaleDateString(undefined,{weekday:"long",year:"numeric",month:"long",day:"numeric"});
+}
+
+async function init(){
+  updateClock();
+  if(!supabaseClient){
+    showLogin();
+    return;
+  }
+
+  const { data: { session } } = await supabaseClient.auth.getSession();
+  if(session){
+    await enterApp();
+  } else {
+    showLogin();
+  }
+
+  supabaseClient.auth.onAuthStateChange((event) => {
+    if(event === "SIGNED_OUT"){ showLogin(); }
+  });
+}
+init();
+</script>
+</body>
+</html>
