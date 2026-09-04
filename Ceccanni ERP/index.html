@@ -1,3 +1,4 @@
+<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -334,7 +335,31 @@
       <div id="loginError" class="login-error" style="display:none;"></div>
       <button type="submit" class="btn btn-primary" style="width:100%;justify-content:center;margin-top:6px;" id="loginBtn">Sign In</button>
     </form>
-    <div class="hint" style="text-align:center;margin-top:16px;">Access is by invitation only. Contact the estate administrator for a login.</div>
+    <div class="hint" style="text-align:center;margin-top:16px;">
+      <a href="#" onclick="handleForgotPassword(event)" style="color:var(--wine);">Forgot password?</a>
+    </div>
+    <div class="hint" style="text-align:center;margin-top:6px;">Access is by invitation only. Contact the estate administrator for a login.</div>
+  </div>
+</div>
+
+<div id="reset-password-screen" class="login-screen" style="display:none;">
+  <div class="login-card">
+    <div class="seal" style="width:52px;height:52px;margin:0 auto 14px;"><span style="font-size:26px;">C</span></div>
+    <h1 class="display" style="text-align:center;color:var(--wine-dark);margin:0 0 2px;">Set New Password</h1>
+    <div style="text-align:center;font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:var(--ink-soft);margin-bottom:22px;">Ceccanni Estate &amp; Cellar Operations</div>
+    <form id="resetForm" onsubmit="handleSetNewPassword(event)">
+      <div class="field">
+        <label>New Password</label>
+        <input type="password" id="newPassword" required minlength="8" autocomplete="new-password">
+      </div>
+      <div class="field">
+        <label>Confirm New Password</label>
+        <input type="password" id="confirmPassword" required minlength="8" autocomplete="new-password">
+      </div>
+      <div id="resetError" class="login-error" style="display:none;"></div>
+      <button type="submit" class="btn btn-primary" style="width:100%;justify-content:center;margin-top:6px;" id="resetBtn">Set Password</button>
+    </form>
+    <div class="hint" style="text-align:center;margin-top:16px;">Choose a password at least 8 characters long.</div>
   </div>
 </div>
 
@@ -370,6 +395,17 @@
    CECCANNI ERP — inspired by Vintrace-style module layout
    Single-file app. Data persists via window.storage (personal).
    ========================================================= */
+
+/* Detect whether this page load came from a Supabase invite or password-recovery
+   email link, so we can force the "set new password" screen either way. */
+function getURLAuthType(){
+  const hash = window.location.hash.startsWith("#") ? window.location.hash.slice(1) : window.location.hash;
+  const hashParams = new URLSearchParams(hash);
+  const searchParams = new URLSearchParams(window.location.search);
+  return hashParams.get("type") || searchParams.get("type") || null;
+}
+const urlAuthType = getURLAuthType();
+const isPasswordSetupFlow = urlAuthType === "invite" || urlAuthType === "recovery";
 
 const CURRENCY = "$"; // change to your local symbol if needed
 
@@ -496,7 +532,7 @@ NAV_ORDER.forEach(k=>{ if(k!=="dashboard") filters[k] = { search:"", category:""
 /* ---- Supabase config ----
    Replace these two values with your own project's URL and anon/public key.
    Find them in Supabase: Project Settings → API. */
-const SUPABASE_URL = "https://jweexbogvfpbawjeujxn.supabase.co/rest/v1/";
+const SUPABASE_URL = "https://jweexbogvfpbawjeujxn.supabase.co";
 const SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imp3ZWV4Ym9ndmZwYmF3amV1anhuIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODc3NjM5MTMsImV4cCI6MjEwMzMzOTkxM30.2TFrmO9oyGs1w-GxO4u-C5P9wbzYVqsfLpuswgcGAhA";
 
 let supabaseClient = null;
@@ -504,6 +540,25 @@ try{
   supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 }catch(e){
   console.error("Supabase client failed to initialize", e);
+}
+
+// Let Supabase's own auth lifecycle drive which screen we show. This avoids a race
+// where getSession() resolves before the library finishes processing a token that
+// arrived in the URL (from an invite or password-reset email link).
+let hasRoutedInitially = false;
+if(supabaseClient){
+  supabaseClient.auth.onAuthStateChange((event, session) => {
+    if(event === "PASSWORD_RECOVERY" || ((event === "SIGNED_IN" || event === "INITIAL_SESSION") && isPasswordSetupFlow && session)){
+      showResetPassword();
+    } else if(event === "SIGNED_OUT"){
+      showLogin();
+    } else if((event === "SIGNED_IN" || event === "INITIAL_SESSION") && session){
+      enterApp();
+    } else if(event === "INITIAL_SESSION" && !session){
+      showLogin();
+    }
+    hasRoutedInitially = true;
+  });
 }
 
 const STATE_ROW_ID = 1; // single shared record holding the whole app's data
@@ -953,11 +1008,19 @@ function exportCSV(key){
 /* ---------------- Auth ---------------- */
 function showLogin(){
   document.getElementById("login-screen").style.display = "flex";
+  document.getElementById("reset-password-screen").style.display = "none";
+  document.getElementById("app").style.display = "none";
+}
+
+function showResetPassword(){
+  document.getElementById("login-screen").style.display = "none";
+  document.getElementById("reset-password-screen").style.display = "flex";
   document.getElementById("app").style.display = "none";
 }
 
 async function enterApp(){
   document.getElementById("login-screen").style.display = "none";
+  document.getElementById("reset-password-screen").style.display = "none";
   document.getElementById("app").style.display = "flex";
   await loadState();
   renderAll();
@@ -983,6 +1046,60 @@ async function handleLogin(e){
   await enterApp();
 }
 
+async function handleSetNewPassword(e){
+  e.preventDefault();
+  const pw1 = document.getElementById("newPassword").value;
+  const pw2 = document.getElementById("confirmPassword").value;
+  const errBox = document.getElementById("resetError");
+  const btn = document.getElementById("resetBtn");
+  errBox.style.display = "none";
+
+  if(pw1.length < 8){
+    errBox.textContent = "Password must be at least 8 characters.";
+    errBox.style.display = "block";
+    return;
+  }
+  if(pw1 !== pw2){
+    errBox.textContent = "Passwords do not match.";
+    errBox.style.display = "block";
+    return;
+  }
+
+  btn.disabled = true; btn.textContent = "Saving…";
+  const { error } = await supabaseClient.auth.updateUser({ password: pw1 });
+  btn.disabled = false; btn.textContent = "Set Password";
+
+  if(error){
+    errBox.textContent = "Could not set password: " + error.message;
+    errBox.style.display = "block";
+    return;
+  }
+
+  showToast("Password updated. You're signed in.");
+  window.history.replaceState({}, document.title, window.location.pathname);
+  await enterApp();
+}
+
+async function handleForgotPassword(e){
+  e.preventDefault();
+  const email = document.getElementById("loginEmail").value.trim();
+  if(!email){
+    const errBox = document.getElementById("loginError");
+    errBox.textContent = "Enter your email above first, then click 'Forgot password?'.";
+    errBox.style.display = "block";
+    return;
+  }
+  const { error } = await supabaseClient.auth.resetPasswordForEmail(email, {
+    redirectTo: window.location.origin
+  });
+  if(error){
+    console.error("Password reset request failed:", error);
+    showToast("Could not send reset email: " + (error.message || error.status || "unknown error — check console"));
+  } else {
+    showToast("Reset email sent — check your inbox.");
+  }
+}
+
 async function handleLogout(){
   await supabaseClient.auth.signOut();
 }
@@ -992,23 +1109,15 @@ function updateClock(){
   document.getElementById("clockDate").textContent = new Date().toLocaleDateString(undefined,{weekday:"long",year:"numeric",month:"long",day:"numeric"});
 }
 
-async function init(){
+function init(){
   updateClock();
   if(!supabaseClient){
     showLogin();
     return;
   }
-
-  const { data: { session } } = await supabaseClient.auth.getSession();
-  if(session){
-    await enterApp();
-  } else {
-    showLogin();
-  }
-
-  supabaseClient.auth.onAuthStateChange((event) => {
-    if(event === "SIGNED_OUT"){ showLogin(); }
-  });
+  // Fallback in case no auth event fires within a couple of seconds
+  // (e.g. Supabase client failed silently) — default to the login screen.
+  setTimeout(() => { if(!hasRoutedInitially) showLogin(); }, 2500);
 }
 init();
 </script>
